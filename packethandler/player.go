@@ -228,6 +228,10 @@ func handlePlayerPositionAndRotationPacket(connection net.Conn, p packets.Player
 		pl.BelowZeroHeightCount = 0
 	}
 
+	if wrapAroundWorld(world, pl, x, y, z) {
+		return
+	}
+
 	pl.MovementState.X = x
 	pl.MovementState.Y = y
 	pl.MovementState.Z = z
@@ -294,6 +298,10 @@ func handlePlayerPositionPacket(connection net.Conn, p packets.PlayerPositionPac
 			x, y, z = ridable.X, ridable.Y, ridable.Z
 		}
 	}
+	if wrapAroundWorld(world, pl, x, y, z) {
+		return
+	}
+
 	pl.MovementState.X = x
 	pl.MovementState.Y = y
 	pl.MovementState.Z = z
@@ -347,7 +355,7 @@ func DropItemFromPlayer(world *level.World, pl *player.Player, typeId int16, met
 	pitchRad := float64(pl.Pitch) * (JavaPI / 180)
 
 	x := pl.X
-	y := pl.Y + playerEyeHeight
+	y := pl.Y - float64(float32(0.3)) + playerEyeHeight
 	z := pl.Z
 
 	velX := -math.Sin(yawRad) * math.Cos(pitchRad) * dropInitVelocity

@@ -108,10 +108,21 @@ func (et *EntityTracker) Manage(w WorldShared) {
 			continue
 		}
 
+		if d, ok := target.(*DroppedItem); ok && (d.Dead || d.CollectorId != -1) {
+			var collect []byte
+			if d.CollectorId != -1 {
+				collect = w.NewCollectItemPacket(targetID, d.CollectorId)
+			}
+			et.removeEverywhere(w, targetID, collect)
+			continue
+		}
+		if b, ok := target.(*BlockEntity); ok && b.ShouldDespawn {
+			et.removeEverywhere(w, targetID, nil)
+			continue
+		}
+
 		x2, _, z2 := target.GetPosition()
-		droppedItem, _ := target.(*DroppedItem)
-		itemGone := droppedItem != nil && droppedItem.Dead
-		alive := targetType == c.FallingBlock || (targetType == c.DroppedItem && !itemGone) || target.GetHP() > 0
+		alive := targetType == c.FallingBlock || targetType == c.DroppedItem || target.GetHP() > 0
 
 		ms := target.GetMovementState()
 
@@ -237,19 +248,12 @@ func (et *EntityTracker) Manage(w WorldShared) {
 						viewer.Connection.Write(w.NewTeleportPacket(target, msCopy))
 					}
 				case c.DroppedItem:
-					t, _ := target.(*DroppedItem)
-					if t.CollectorId != -1 {
-						collect := w.NewCollectItemPacket(targetID, t.CollectorId)
-						viewer.Connection.Write(collect)
-						w.RemoveEntity(targetID)
-					} else {
-						// the client simulates the item itself, this only corrects drift
-						if teleported {
-							viewer.Connection.Write(w.NewTeleportPacket(t, msCopy))
-						}
-						if velChanged {
-							viewer.Connection.Write(w.NewEntityVelocityPacket(targetID, msCopy))
-						}
+					// the client simulates the item itself, this only corrects drift
+					if teleported {
+						viewer.Connection.Write(w.NewTeleportPacket(target, msCopy))
+					}
+					if velChanged {
+						viewer.Connection.Write(w.NewEntityVelocityPacket(targetID, msCopy))
 					}
 				}
 			}
@@ -301,7 +305,7 @@ func (et *EntityTracker) Manage(w WorldShared) {
 						viewer.Connection.Write(w.DespawnEntity(targetID))
 						delete(et.visible[viewerID], targetID)
 
-						if (targetType != c.Player && !alive) || targetType == c.DroppedItem || targetType == c.FallingBlock {
+						if targetType != c.Player && !alive {
 							//log.Println("Removing Entity")
 							w.RemoveEntity(targetID)
 						}
@@ -311,10 +315,6 @@ func (et *EntityTracker) Manage(w WorldShared) {
 					continue
 				}
 			}
-		}
-
-		if itemGone {
-			w.RemoveEntity(targetID)
 		}
 
 		// Notify server that information has been sent to clients
@@ -353,6 +353,26 @@ func (et *EntityTracker) Manage(w WorldShared) {
 			ms.GotUp = false
 		}
 	}
+}
+
+func (et *EntityTracker) removeEverywhere(w WorldShared, id int32, collect []byte) {
+	despawn := w.DespawnEntity(id)
+	for viewerId, seen := range et.visible {
+		if !seen[id] {
+			continue
+		}
+		delete(seen, id)
+		pl, ok := w.GetPlayer(viewerId)
+		if !ok || !pl.LoggedIn {
+			continue
+		}
+		if collect != nil {
+			pl.Connection.Write(collect)
+		}
+		pl.Connection.Write(despawn)
+	}
+	delete(et.visible, id)
+	w.RemoveEntity(id)
 }
 
 const (

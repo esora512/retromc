@@ -80,9 +80,12 @@ func (w *World) CollectNearbyItems() {
 					}
 				}
 			}
-			if it.Count > 0 {
-				d.Amount = it.Count
+			if it.Count == d.Amount {
 				continue
+			}
+			if it.Count > 0 {
+				rest := d.Split(w.NextEntityId(), d.Amount-it.Count)
+				w.Entities[rest.EntityId] = rest
 			}
 			d.CollectorId = pl.GetEntityId()
 			break
@@ -97,7 +100,7 @@ func (world *World) FallingBlocksPhysics() {
 
 	for _, e := range allEntities {
 		falling, ok := e.(*entities.BlockEntity)
-		if !ok {
+		if !ok || falling.ShouldDespawn {
 			continue
 		}
 		if !world.IsLoaded(falling.X, falling.Z, falling.Dimension) {

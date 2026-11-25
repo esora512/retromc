@@ -127,8 +127,7 @@ func unloadFarChunks(pl *player.Player, cx, cz int32) {
 }
 
 func initialUpdateChunks(world *level.World, x, z float64, pl *player.Player, onComplete func()) {
-	cx := level.WorldToChunkCoord(int32(x))
-	cz := level.WorldToChunkCoord(int32(z))
+	cx, cz := level.ChunkOf(x), level.ChunkOf(z)
 
 	// Nothing to do if we haven't crossed a chunk boundary
 	if cx == pl.LastChunkX && cz == pl.LastChunkZ && pl.HasInitializedChunks {
@@ -260,8 +259,7 @@ func updateChunks(world *level.World, x, z float64, pl *player.Player) {
 	// // 	return
 	// // }
 
-	cx := level.WorldToChunkCoord(int32(x))
-	cz := level.WorldToChunkCoord(int32(z))
+	cx, cz := level.ChunkOf(x), level.ChunkOf(z)
 
 	pl.LastUpdateX = x
 	pl.LastUpdateZ = z
@@ -459,36 +457,6 @@ func sendEquipmentChangeForHotbarSlot(world *level.World, pl *player.Player) {
 			other.Connection.Write(b)
 		})
 	})
-}
-
-func BroadcastTeleportPlayer(w *level.World, c constants.Entity, cx, cy, cz float64, yaw byte) {
-	tpkt := packets.TeleportEntityPacket{
-		EntityId: c.GetEntityId(),
-		X:        int32(math.Floor(cx * 32)),
-		Y:        int32(math.Floor(cy * 32)),
-		Z:        int32(math.Floor(cz * 32)),
-		Yaw:      yaw,
-		Pitch:    0,
-	}
-	data := tpkt.Serialize()
-	// viewers got an absolute position, make the tracker resend from scratch
-	c.GetMovementState().EncInit = false
-
-	for _, pl := range w.Players {
-		if !pl.LoggedIn {
-			continue
-		}
-		if pl.GetEntityId() == c.GetEntityId() {
-			selfPkt := packets.PlayerPositionAndRotationPacket{
-				X: cx, Y: cy, Z: cz, Stance: cy + playerEyeHeight, OnGround: true,
-				Yaw:   float32(yaw) * 360.0 / 256.0,
-				Pitch: 0,
-			}
-			pl.Connection.Write(selfPkt.Serialize())
-			continue
-		}
-		pl.Connection.Write(data)
-	}
 }
 
 func NewTeleportPacket(e constants.Entity, m constants.MovementState) []byte {

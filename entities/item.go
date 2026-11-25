@@ -129,6 +129,16 @@ func (d *DroppedItem) mirrorMovementState() {
 	ms.VelocityX, ms.VelocityY, ms.VelocityZ = d.VelX, d.VelY, d.VelZ
 }
 
+func (d *DroppedItem) Split(newId int32, taken byte) *DroppedItem {
+	rest := *d
+	rest.EntityId = newId
+	rest.Amount = d.Amount - taken
+	rest.MovementState = constants.MovementState{}
+	rest.InitSyncState()
+	d.Amount = taken
+	return &rest
+}
+
 func (d *DroppedItem) hurt(amount int) {
 	d.damage += amount
 	if d.damage >= itemMaxHealth {

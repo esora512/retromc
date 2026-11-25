@@ -39,3 +39,23 @@ func TestMergeNibbles(t *testing.T) {
 		t.Fail()
 	}
 }
+
+func TestWrapCoord(t *testing.T) {
+	cases := []struct{ in, want float64 }{
+		{0, 0},
+		{-WorldBorder, -WorldBorder},
+		{WorldBorder, -WorldBorder},
+		{WorldBorder + 0.25, -WorldBorder + 0.25},
+		{-WorldBorder - 0.25, WorldBorder - 0.25},
+		{123.5, 123.5},
+	}
+	for _, c := range cases {
+		got := WrapCoord(c.in)
+		if got != c.want {
+			t.Errorf("WrapCoord(%v) = %v, want %v", c.in, got, c.want)
+		}
+		if !InsideWorld(got) {
+			t.Errorf("WrapCoord(%v) = %v is outside the world", c.in, got)
+		}
+	}
+}

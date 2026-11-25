@@ -1,5 +1,23 @@
 package level
 
+import "math"
+
+// the Beta client treats every block at |x| or |z| >= 32,000,000 as air
+const WorldBorder = 32_000_000
+
+func ChunkOf(v float64) int32 {
+	return WorldToChunkCoord(int32(math.Floor(v)))
+}
+
+func InsideWorld(v float64) bool {
+	return v >= -WorldBorder && v < WorldBorder
+}
+
+func WrapCoord(v float64) float64 {
+	const span = 2 * WorldBorder
+	return v - span*math.Floor((v+WorldBorder)/span)
+}
+
 // Expected behavior: 1111 0000 + 1111 0000 = 1111 1111
 func mergeNibbles(a byte, b byte) byte {
 	return (a | (b >> 4))

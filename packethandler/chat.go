@@ -173,9 +173,11 @@ func handleChatMessageInPacket(p packets.ChatMessagePacket, pl *player.Player, w
 					sendUsage(pl, "/tp")
 					return false
 				}
-				pl.SetPosition(x, y, z)
-				pl.Immune = 200
-				BroadcastTeleportPlayer(world, pl, x, y, z, byte(pl.Yaw))
+				if !level.InsideWorld(x) || !level.InsideWorld(y) || !level.InsideWorld(z) {
+					sendDebugMessage(pl, fmt.Sprintf("\u00A7cCoordinates must be within %d and %d", -level.WorldBorder, level.WorldBorder-1))
+					return false
+				}
+				teleportPlayer(world, pl, x, y, z)
 				return false
 
 			case 2:
@@ -191,9 +193,7 @@ func handleChatMessageInPacket(p packets.ChatMessagePacket, pl *player.Player, w
 					transferPlayer(world, pl1, pl2.Dimension, x, y, z)
 					return false
 				}
-				pl1.SetPosition(x, y, z)
-				pl1.Immune = 200
-				BroadcastTeleportPlayer(world, pl1, x, y, z, byte(pl1.Yaw))
+				teleportPlayer(world, pl1, x, y, z)
 				return false
 
 			default:

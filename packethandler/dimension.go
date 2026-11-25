@@ -5,6 +5,7 @@ import (
 
 	"github.com/leNicDev/retromc/entities"
 	"github.com/leNicDev/retromc/level"
+	"github.com/leNicDev/retromc/packet/packets"
 	"github.com/leNicDev/retromc/player"
 )
 
@@ -129,6 +130,57 @@ func freeSpawnY(world *level.World, dim int32, x, y, z float64) float64 {
 		}
 	}
 	return y
+}
+
+func wrapAroundWorld(world *level.World, pl *player.Player, x, y, z float64) bool {
+	if pl.IsRiding != -1 || math.IsNaN(x) || math.IsNaN(z) || math.IsInf(x, 0) || math.IsInf(z, 0) {
+		return false
+	}
+	if level.InsideWorld(x) && level.InsideWorld(z) {
+		return false
+	}
+	teleportPlayer(world, pl, level.WrapCoord(x), y, level.WrapCoord(z))
+	return true
+}
+
+func teleportPlayer(world *level.World, pl *player.Player, x, y, z float64) {
+	pl.Transferring = true
+	pl.AwaitingTeleportAck = false
+	pl.FallDistance = 0
+	pl.Immune = 200
+	dim := pl.Dimension
+	cx, cz := level.ChunkOf(x), level.ChunkOf(z)
+	ensureChunksLoaded(world, dim, cx, cz, func() {
+		if !world.HasPlayer(pl) || pl.Dimension != dim {
+			return
+		}
+		y := freeSpawnY(world, dim, x, y, z)
+		pl.X, pl.Y, pl.Z = x, y, z
+		pl.Stance = y + playerEyeHeight
+		pl.FallDistance = 0
+		pl.MovementState.X, pl.MovementState.Y, pl.MovementState.Z = x, y, z
+		pl.MovementState.EncInit = false
+
+		pl.SentChunksMu.Lock()
+		forSpawnChunks(cx, cz, func(coord level.ChunkCoord) {
+			if pl.SentChunks.Has(coord.X, coord.Z) {
+				return
+			}
+			if chunk, ok := world.PeekChunk(coord.X, coord.Z, dim); ok {
+				sendChunkToPlayer(world, pl, coord, dim, chunk)
+			}
+		})
+		pl.SentChunksMu.Unlock()
+
+		selfPkt := packets.PlayerPositionAndRotationPacket{
+			X: x, Y: y, Z: z, Stance: y + playerEyeHeight,
+			Yaw: pl.Yaw, Pitch: pl.Pitch, OnGround: true,
+		}
+		pl.Connection.Write(selfPkt.Serialize())
+		applyChunkVisibility(world, pl, cx, cz)
+		pl.LastChunkX, pl.LastChunkZ, pl.LastDim = cx, cz, dim
+		pl.AwaitingTeleportAck = true
+	})
 }
 
 func acceptsMovement(pl *player.Player, x, z float64) bool {

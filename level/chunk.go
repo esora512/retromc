@@ -332,8 +332,7 @@ func (w *World) wantedChunks(dim int32, viewDist int) map[ChunkCoord]struct{} {
 		if pl.Dimension != dim {
 			continue
 		}
-		cx := WorldToChunkCoord(int32(pl.X))
-		cz := WorldToChunkCoord(int32(pl.Z))
+		cx, cz := ChunkOf(pl.X), ChunkOf(pl.Z)
 		for dx := -viewDist; dx <= viewDist; dx++ {
 			for dz := -viewDist; dz <= viewDist; dz++ {
 				wanted[ChunkCoord{X: cx + int32(dx), Z: cz + int32(dz)}] = struct{}{}
