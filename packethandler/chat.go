@@ -1,6 +1,7 @@
 package packethandler
 
 import (
+	"log"
 	"math"
 	"regexp"
 	"sort"
@@ -164,6 +165,11 @@ func handleChatMessageInPacket(p packets.ChatMessagePacket, pl *player.Player, w
 	}
 	if strings.HasPrefix(message, "/") {
 		cmdName := strings.Fields(message)[0]
+		logged := message
+		if cmdName == "/login" || cmdName == "/register" {
+			logged = cmdName + " ***"
+		}
+		log.Printf("%s (%s) issued: %s", pl.Username, remoteIP(pl.Connection), logged)
 		if !permitted(world, pl, message) {
 			sendNoPermission(pl, cmdName)
 			return false
