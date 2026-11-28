@@ -100,6 +100,7 @@ func main() {
 	runOnRender(&server, b2)
 	server.Run()
 	startPersistence(world, b2)
+	startLivemap(world)
 
 	l, err := net.Listen(CON_TYPE, *host+":"+*port)
 	if err != nil {
