@@ -198,6 +198,8 @@ func (w *World) generateChunk(cx, cz int32, worldType WorldType, dim int32) *Chu
 	switch worldType {
 	case Noodle:
 		chunk.GenerateNoodleWorld(uint32(w.Seed), cx, cz, dim)
+	case Sky:
+		chunk.GenerateSky(w.Seed, cx, cz)
 	case SkyGrid:
 		chunk.GenerateSkyGrid()
 	case Template:
@@ -286,6 +288,7 @@ const (
 	Esorian
 	Maze
 	Noodle
+	Sky
 )
 
 func GetWorldType(wType string) WorldType {
@@ -548,8 +551,11 @@ func (w *World) loadOrGenerateChunkFromDiskOrGen(cx, cz, dim int32) *Chunk {
 	}
 
 	worldType := w.WorldType
-	if dim != 0 {
+	switch dim {
+	case -1:
 		worldType = Noodle
+	case SkyDim:
+		worldType = Sky
 	}
 	c := w.generateChunk(cx, cz, worldType, dim)
 	c.X = cx * CHUNK_SIZE_X
