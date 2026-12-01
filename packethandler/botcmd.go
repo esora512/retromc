@@ -211,6 +211,11 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		}
 		goal := BlockPos{int32(c[0]), int32(c[1]), int32(c[2])}
 		dx, dz := float64(goal.X)-b.pl.X, float64(goal.Z)-b.pl.Z
+		if dx*dx+dz*dz <= 64*64 && w.IsLoaded(goal.X, goal.Z, b.pl.Dimension) && !standable(w, goal, b.pl.Dimension) {
+			if g, ok := groundAt(w, goal.X, goal.Z, goal.Y, b.pl.Dimension); ok {
+				goal = g // the nearest place to stand in that column, so a rough height still works
+			}
+		}
 		if dx*dx+dz*dz > 64*64 {
 			return "", fmt.Errorf("that's too far, pick somewhere within 64 blocks")
 		}
@@ -493,7 +498,7 @@ type BotArea struct {
 	Time   int64  `json:"time"`   // time of day, 0-23999 (0 = sunrise, 6000 = noon, 18000 = midnight)
 }
 
-const botAreaRadius, botAreaDown, botAreaUp = 24, 24, 16
+const botAreaRadius, botAreaDown, botAreaUp = 48, 32, 24
 
 func (b *Bot) Area(w *level.World) BotArea {
 	v := b.View(w)
@@ -508,17 +513,15 @@ func (b *Bot) Area(w *level.World) BotArea {
 	for z := 0; z < a.SZ; z++ {
 		for x := 0; x < a.SX; x++ {
 			wx, wz := a.X0+int32(x), a.Z0+int32(z)
-			loaded := w.IsLoaded(wx, wz, a.Dim)
-			for y := 0; y < a.SY; y++ {
+			loaded := w.ReadColumn(wx, wz, a.Dim, int(a.Y0), a.SY, func(y int, id, m, sky, blk byte) {
 				i := idx(x, y, z)
-				if !loaded {
-					ids[i] = 254
-					continue
+				ids[i], meta[i], light[i] = id, m, sky<<4|blk
+				clear[i] = seeThrough(constants.WBlock{TypeId: id})
+			})
+			if !loaded {
+				for y := 0; y < a.SY; y++ {
+					ids[idx(x, y, z)] = 254
 				}
-				blk := w.GetBlock(wx, byte(a.Y0+int32(y)), wz, a.Dim)
-				sky, blockLight := w.LightAt(wx, int(a.Y0)+y, wz, a.Dim)
-				ids[i], meta[i], light[i] = blk.TypeId, blk.Metadata, sky<<4|blockLight
-				clear[i] = seeThrough(blk)
 			}
 		}
 	}

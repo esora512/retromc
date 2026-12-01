@@ -518,19 +518,24 @@ func (w *World) SetSendLightRegion(f func(w *World, c *Chunk, dim int32, x0, y0,
 	w.sendLightRegion = f
 }
 
-// LightAt gives the sky and block light (0-15 each) at a block of a loaded chunk; 15, 0 above the world or
-// when the chunk isn't loaded
-func (w *World) LightAt(x int32, y int, z int32, dim int32) (sky, block byte) {
-	if y >= CHUNK_SIZE_Y {
-		return 15, 0
-	}
-	if y < 0 {
-		return 0, 0
-	}
+// ReadColumn reads blocks y0..y0+n-1 of the column x, z (a loaded chunk only; false otherwise) without looking the
+// chunk up for every block: fn gets each block's id, metadata, sky light and block light
+func (w *World) ReadColumn(x, z int32, dim int32, y0, n int, fn func(i int, id, meta, sky, blk byte)) bool {
 	c, ok := w.chunksFor(dim)[ChunkCoord{WorldToChunkCoord(x), WorldToChunkCoord(z)}]
 	if !ok {
-		return 15, 0
+		return false
 	}
 	lx, lz := int(WorldToLocalCoord(x)), int(WorldToLocalCoord(z))
-	return c.skyLight.get(lx, y, lz), c.blockLight.get(lx, y, lz)
+	base := lx*CHUNK_SIZE_Z*CHUNK_SIZE_Y + lz*CHUNK_SIZE_Y
+	for i := 0; i < n; i++ {
+		y := y0 + i
+		if y < 0 || y >= CHUNK_SIZE_Y {
+			fn(i, 0, 0, 15, 0)
+			continue
+		}
+		idx := base + y
+		meta := (c.Data[chunkMetaOffset+idx>>1] >> uint((idx&1)*4)) & 0x0f
+		fn(i, c.Data[idx], meta, c.skyLight.get(lx, y, lz), c.blockLight.get(lx, y, lz))
+	}
+	return true
 }

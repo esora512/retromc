@@ -292,7 +292,7 @@ $("logout").onclick = () => signOut(true);
 
 // ---------------------------------------------------------------- state
 let S = null;                   // the bot's state, as the server last told it
-let A = null;                                          // the block area around the bot
+let A = null, nextA = null;   // the area on screen, and a newer one being drawn in the background
 let areaAt = 0, areaFor = null, lastBreakSeen = -1;
 let view = { k: 0, zoom: 2, cut: "auto", detail: 2, follow: true, panX: 0, panY: 0 };
 try { Object.assign(view, JSON.parse(localStorage.getItem("retromc-bot-view") || "{}")); view.follow = true; } catch (e) {}
@@ -303,10 +303,10 @@ async function pollState() {
     const s = await api("state");
     S = s;
     showState();
-    const moved = !areaFor || Math.abs(S.x - areaFor[0]) > 6 || Math.abs(S.z - areaFor[2]) > 6 || Math.abs(S.y - areaFor[1]) > 4;
+    const moved = !areaFor || Math.abs(S.x - areaFor[0]) > 16 || Math.abs(S.z - areaFor[2]) > 16 || Math.abs(S.y - areaFor[1]) > 8;
     const broke = S.break && S.tick - S.break.ago !== lastBreakSeen;
     if (broke) { lastBreakSeen = S.tick - S.break.ago; spawnParticles(S.break); }
-    if (moved || broke || performance.now() - areaAt > 4000) pollArea();
+    if (moved || broke || performance.now() - areaAt > 5000) pollArea();
   } catch (e) { if (token) say(e.message, true); }
 }
 
@@ -316,12 +316,20 @@ async function pollArea() {
   areaBusy = true;
   try {
     const a = await api("area");
-    const bin = atob(a.blocks), meta = atob(a.meta), light = atob(a.light || "");
-    a.ids = new Uint8Array(bin.length); a.meta = new Uint8Array(meta.length); a.light = new Uint8Array(bin.length).fill(0xf0);
-    for (let i = 0; i < bin.length; i++) { a.ids[i] = bin.charCodeAt(i); a.meta[i] = meta.charCodeAt(i); }
-    for (let i = 0; i < light.length; i++) a.light[i] = light.charCodeAt(i);
-    A = a; areaAt = performance.now(); areaFor = [S ? S.x : 0, S ? S.y : 0, S ? S.z : 0];
-    terrainDirty = true;
+    areaAt = a.fetchedAt = performance.now(); areaFor = [S ? S.x : 0, S ? S.y : 0, S ? S.z : 0];
+    const cur = nextA || A;
+    if (cur && cur.x0 === a.x0 && cur.y0 === a.y0 && cur.z0 === a.z0 && cur.dim === a.dim &&
+        cur.raw === a.blocks + a.meta + a.light) {   // nothing changed: just keep the clock in step
+      cur.time = a.time; cur.fetchedAt = a.fetchedAt;
+    } else {
+      const bin = atob(a.blocks), meta = atob(a.meta), light = atob(a.light || "");
+      a.raw = a.blocks + a.meta + a.light;
+      a.ids = new Uint8Array(bin.length); a.meta = new Uint8Array(meta.length); a.light = new Uint8Array(bin.length).fill(0xf0);
+      for (let i = 0; i < bin.length; i++) { a.ids[i] = bin.charCodeAt(i); a.meta[i] = meta.charCodeAt(i); }
+      for (let i = 0; i < light.length; i++) a.light[i] = light.charCodeAt(i);
+      delete a.blocks;
+      nextA = a; terrainDirty = true;
+    }
   } catch (e) { /* keep the old one */ }
   areaBusy = false;
 }
@@ -601,19 +609,19 @@ function unturn(u, v, n) {
 }
 function hash(a, b, c, d) { let h = (a * 374761393 + b * 668265263 + c * 2147483647 + d * 1274126177) | 0; h = (h ^ (h >>> 13)) * 1103515245; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
 
-function cutLevel() {               // the highest y (area-relative) drawn
-  if (!A || !S) return 1e9;
-  const by = Math.floor(S.y + 0.01) - A.y0;
-  if (view.cut === "off") return A.sy - 1;
-  if (view.cut === "on") return by + 1;
+function cutLevel(a = A) {           // the highest y (area-relative) drawn
+  if (!a || !S) return 1e9;
+  const by = Math.floor(S.y + 0.01) - a.y0;
+  if (view.cut === "off") return a.sy - 1;
+  if (view.cut === "on") return Math.min(a.sy - 1, by + 1);
   // auto: cut when something covers the bot within 8 blocks over its head
-  const bx = Math.floor(S.x) - A.x0, bz = Math.floor(S.z) - A.z0;
-  if (bx < 0 || bz < 0 || bx >= A.sx || bz >= A.sz) return A.sy - 1;
-  for (let y = by + 2; y < Math.min(A.sy, by + 10); y++) {
-    const id = A.ids[(y * A.sz + bz) * A.sx + bx];
-    if (!CLEAR[id]) return by + 1;
+  const bx = Math.floor(S.x) - a.x0, bz = Math.floor(S.z) - a.z0;
+  if (bx < 0 || bz < 0 || bx >= a.sx || bz >= a.sz) return a.sy - 1;
+  for (let y = by + 2; y < Math.min(a.sy, by + 10); y++) {
+    const id = a.ids[(y * a.sz + bz) * a.sx + bx];
+    if (!CLEAR[id]) return Math.min(a.sy - 1, by + 1);
   }
-  return A.sy - 1;
+  return a.sy - 1;
 }
 
 // ---- textures: 16x16, made from the block's colour and a pattern per kind of block
@@ -717,9 +725,9 @@ function cubePixels(s) {
 // ---- light: the game's brightness curve, the sun and moon, and the colour of the sky
 const BRIGHT = [];
 for (let i = 0; i <= 15; i++) { const f = 1 - i / 15; BRIGHT.push(((1 - f) / (f * 3 + 1)) * 0.84 + 0.16); }
-function worldTime() { return A ? (A.time + (performance.now() - areaAt) / 50) % 24000 : 6000; }
-function sky(time) {
-  const nether = A && A.dim === -1;
+function worldTime(area = A) { return area ? (area.time + (performance.now() - area.fetchedAt) / 50) % 24000 : 6000; }
+function sky(time, dim) {
+  const nether = dim === -1;
   let x = time / 24000 - 0.25; x -= Math.floor(x);
   const angle = x + ((1 - (Math.cos(x * Math.PI) + 1) / 2) - x) / 3;          // the game's celestial angle
   const dark = nether ? 0.4 : Math.min(1, Math.max(0, 1 - (Math.cos(angle * Math.PI * 2) * 2 + 0.5)));
@@ -728,97 +736,83 @@ function sky(time) {
   const tint = nether ? [1, 0.85, 0.8] : [1 - 0.5 * dark + 0.12 * low, 1 - 0.42 * dark - 0.03 * low, 1 - 0.15 * dark - 0.12 * low];
   const day = [192, 216, 255], night = [10, 14, 36], dusk = [250, 160, 110];
   const bg = nether ? [51, 8, 8] : day.map((c, i) => (c * (1 - dark) + night[i] * dark) * (1 - 0.75 * low) + dusk[i] * 0.75 * low);
-  return { dark, sun, tint, low, bg, subtract: nether ? 0 : Math.floor(dark * 11), night: dark > 0.5 };
+  return { dark, sun, tint, low, bg, subtract: nether ? 0 : Math.floor(dark * 11), nether };
 }
 
-function renderTerrain() {
-  terrainDirty = false;
-  if (!A) return;
-  const s = SC(), N = A.sx, SY = A.sy, TN = 2 * s;
+// Drawing happens in two steps. rasterize() puts an area's blocks on the canvas grid once: for every pixel its colour
+// without light (alb), the light it gets (info: sky light 4 bits, block light 4, which face 2, in the sun's shadow 1,
+// how it's lit 3), its depth (key) and its block (pick). compose() then lights all pixels through a small table, in a
+// few milliseconds, whenever the time of day moves. rasterize() runs a slice per frame in the background, and the new
+// area replaces the old one only when it's done; the camera looks at a point in the world, so nothing jumps.
+const LIT = 0, GLOW = 1, FOG = 2, FOGTOP = 3, FULL = 4;
+const BASE = [1, 0.74, 0.88];                                         // fixed shading of top, left, right faces
+const infoOf = (skyL, blk, face, shadow, mode) => skyL | blk << 4 | face << 8 | shadow << 10 | mode << 11;
+
+function* rasterize(area, s, k, cut) {
+  const N = area.sx, SY = area.sy, TN = 2 * s, plane = area.sx * area.sz;
   const W = 4 * s * N, H = 2 * s * N + 2 * s * SY, offX = 2 * s * (N - 1), offY = 2 * s * (SY - 1);
-  const img = new ImageData(W, H), key = new Int32Array(W * H).fill(-1), pick = new Int32Array(W * H).fill(-1);
-  const d = img.data;
-  const cut = Math.min(SY - 1, cutLevel());
-  const time = worldTime(), L = sky(time);
-  const at = (x, y, z) => A.ids[(y * A.sz + z) * A.sx + x];
-  const inside = (x, y, z) => x >= 0 && z >= 0 && x < A.sx && z < A.sz && y >= 0 && y < SY;
-  const clearT = (u, v, y) => {
-    if (u < 0 || v < 0 || u >= N || v >= N || y > cut) return true;
-    if (y < 0) return false;
-    const [x, z] = unturn(u, v, N);
-    return CLEAR[at(x, y, z)] === 1;
-  };
-  // world directions of the view's +u and +v (the sides you see), for the sun
-  const [x0, z0] = unturn(0, 0, N), [xu, zu] = unturn(1, 0, N), [xv, zv] = unturn(0, 1, N);
-  const normal = [[0, 1, 0], [xv - x0, 0, zv - z0], [xu - x0, 0, zu - z0]];
-  const BASE = [1, 0.74, 0.88];                                      // fixed shading of top, left, right
-  const sunUp = L.sun[1] > 0.04 && A.dim !== -1;
-  const moon = [-L.sun[0], -L.sun[1], 0];
+  const alb = new Uint8ClampedArray(W * H * 3), info = new Uint16Array(W * H), has = new Uint8Array(W * H);
+  const key = new Int32Array(W * H).fill(-1), pick = new Int32Array(W * H).fill(-1);
+  const ids = area.ids, light = area.light, metas = area.meta;
+  const time = worldTime(area), L = sky(time, area.dim);
+  // which area column is at view cell (u, v), for this rotation
+  const col = new Int32Array(N * N);
+  for (let u = 0; u < N; u++) for (let v = 0; v < N; v++) { const [x, z] = unturn(u, v, N); col[u * N + v] = z * area.sx + x; }
+  const clearAt = (u, v, y) => u < 0 || v < 0 || u >= N || v >= N || y > cut || (y >= 0 && CLEAR[ids[y * plane + col[u * N + v]]] === 1);
+  const inside = (x, y, z) => x >= 0 && z >= 0 && x < area.sx && z < area.sz && y >= 0 && y < SY;
+  const sunUp = L.sun[1] > 0.04 && !L.nether, dir = sunUp ? L.sun : [-L.sun[0], -L.sun[1], 0];
   // is the light from the sun (or moon) blocked on its way to this air block?
   const shaded = (x, y, z) => {
-    const dir = sunUp ? L.sun : moon;
-    if (dir[1] <= 0.04) return false;
+    if (dir[1] <= 0.04 || L.nether) return 0;
     let px = x + 0.5, py = y + 0.5, pz = z + 0.5;
     for (let i = 0; i < 40; i++) {
       px += dir[0] * 0.7; py += dir[1] * 0.7; pz += dir[2] * 0.7;
       const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz);
-      if (!inside(ix, iy, iz)) return false;
-      const id = at(ix, iy, iz);
-      if (id === 254) return false;
-      if (!CLEAR[id] || id === 18) return true;
+      if (!inside(ix, iy, iz)) return 0;
+      const id = ids[iy * plane + iz * area.sx + ix];
+      if (id === 254) return 0;
+      if (!CLEAR[id] || id === 18) return 1;
     }
-    return false;
+    return 0;
   };
-  // the bot carries a lantern on the map, so its tunnels aren't pitch black (like holding a torch)
-  const lamp = S && S.out ? [S.x - A.x0, S.y + 1 - A.y0, S.z - A.z0] : null;
-  const lampAt = (x, y, z) => {
-    if (!lamp) return 0;
-    const d = Math.abs(x + 0.5 - lamp[0]) + Math.abs(y + 0.5 - lamp[1]) + Math.abs(z + 0.5 - lamp[2]);
-    return Math.max(0, Math.round(12 - d));
-  };
-  // the light falling on a face, as an rgb multiplier: from the air block it looks into
-  const lightOf = (x, y, z, face) => {
+  // the light a face gets, from the air block it looks into
+  const faceInfo = (x, y, z, face, mode) => {
     let skyL = 15, blk = 0;
-    if (y >= SY) { skyL = 15; }
-    else if (inside(x, y, z)) { const l = A.light[(y * A.sz + z) * A.sx + x]; skyL = l >> 4; blk = Math.max(l & 15, lampAt(x, y, z)); }
-    else { skyL = 4; }                                             // the cut sides of the box
-    const sk = BRIGHT[Math.max(0, skyL - L.subtract)];
-    const dir = sunUp ? L.sun : moon, strength = sunUp ? 1 - L.dark : 0.35 * L.dark;
-    const nrm = normal[face], lam = Math.max(0, nrm[0] * dir[0] + nrm[1] * dir[1] + nrm[2] * dir[2]);
-    let shade = BASE[face] * (1 - 0.45 * strength) + (0.45 + 0.6 * lam) * 0.45 * strength;
-    if (skyL >= 12 && strength > 0.05 && lam > 0 && shaded(x, y, z)) shade *= 1 - 0.38 * strength;
-    const bl = BRIGHT[blk] * BASE[face];
-    return [Math.max(sk * shade * L.tint[0], bl * 1.05), Math.max(sk * shade * L.tint[1], bl * 0.88), Math.max(sk * shade * L.tint[2], bl * 0.66)];
+    if (y >= SY) skyL = 15;
+    else if (inside(x, y, z)) { const l = light[y * plane + z * area.sx + x]; skyL = l >> 4; blk = l & 15; }
+    else skyL = 4;                                                  // the cut sides of the box
+    return infoOf(skyL, blk, face, skyL >= 12 ? shaded(x, y, z) : 0, mode);
   };
-  const put = (q, c, k, p, a) => {
-    if (a === undefined || a >= 1 || d[q * 4 + 3] === 0) { d[q*4] = c[0]; d[q*4+1] = c[1]; d[q*4+2] = c[2]; d[q*4+3] = 255; }
-    else { d[q*4] = d[q*4] * (1 - a) + c[0] * a; d[q*4+1] = d[q*4+1] * (1 - a) + c[1] * a; d[q*4+2] = d[q*4+2] * (1 - a) + c[2] * a; }
-    key[q] = k; if (p !== undefined) pick[q] = p;
+  const put = (q, c, inf, p, a) => {
+    if (a === undefined || a >= 1 || !has[q]) { alb[q*3] = c[0]; alb[q*3+1] = c[1]; alb[q*3+2] = c[2]; }
+    else { alb[q*3] = alb[q*3] * (1 - a) + c[0] * a; alb[q*3+1] = alb[q*3+1] * (1 - a) + c[1] * a; alb[q*3+2] = alb[q*3+2] * (1 - a) + c[2] * a; }
+    has[q] = 1; info[q] = inf; key[q] = k_; if (p !== undefined) pick[q] = p;
   };
+  let k_ = 0;
   const CUBE = cubePixels(s);
-  const fogLight = 0.3 + 0.7 * (1 - L.dark);
   for (let dg = 0; dg <= 2 * N - 2; dg++) {
     for (let u = Math.max(0, dg - N + 1); u <= Math.min(N - 1, dg); u++) {
-      const v = dg - u;
-      const [x, z] = unturn(u, v, N);
-      const [xr, zr] = unturn(Math.min(N - 1, u + 1), v, N), [xl, zl] = unturn(u, Math.min(N - 1, v + 1), N);
+      const v = dg - u, c0 = col[u * N + v], x = c0 % area.sx, z = (c0 / area.sx) | 0;
+      const cl = v + 1 < N ? col[u * N + v + 1] : -1, cr = u + 1 < N ? col[(u + 1) * N + v] : -1;
       for (let y = 0; y <= cut; y++) {
-        const id = at(x, y, z);
+        const idx = y * plane + c0, id = ids[idx];
         if (id === 0 || id === 254) continue;
         const px = 2 * s * (u - v) + offX, py = s * (u + v) - 2 * s * y + offY;
-        const k = 2 * ((u + v) * (SY + 2) + y + 1);
-        const idx = (y * A.sz + z) * A.sx + x;
-        const meta = A.meta[idx];
-        if (SMALL.has(id)) { smallSprite(id, px, py, k, idx, put, W, s, lightOf(x, y, z, 0)); continue; }
-        const topOpen = clearT(u, v, y + 1) || y === cut, rOpen = clearT(u + 1, v, y), lOpen = clearT(u, v + 1, y);
+        k_ = 2 * ((u + v) * (SY + 2) + y + 1);
+        if (SMALL.has(id)) { smallSprite(id, px, py, idx, put, W, s, faceInfo(x, y, z, 0, LIT)); continue; }
+        const topOpen = y === cut || clearAt(u, v, y + 1), rOpen = clearAt(u + 1, v, y), lOpen = clearAt(u, v + 1, y);
         if (!topOpen && !rOpen && !lOpen) continue;
-        const lights = id === 255 ? null : [lightOf(x, y + 1, z, 0), v + 1 < N ? lightOf(xl, y, zl, 1) : lightOf(-1, y, 0, 1), u + 1 < N ? lightOf(xr, y, zr, 2) : lightOf(-1, y, 0, 2)];
-        const glow = id === 10 || id === 11 || id === 89 || id === 51;
+        const meta = metas[idx];
+        let infos;
+        if (id === 255) infos = [infoOf(0, 0, 0, 0, y === cut ? FOGTOP : FOG), infoOf(0, 0, 1, 0, FOG), infoOf(0, 0, 2, 0, FOG)];
+        else if (id === 10 || id === 11 || id === 89 || id === 51) infos = [infoOf(0, 0, 0, 0, GLOW), infoOf(0, 0, 1, 0, GLOW), infoOf(0, 0, 2, 0, GLOW)];
+        else infos = [faceInfo(x, y + 1, z, 0, LIT),
+          cl >= 0 ? faceInfo(cl % area.sx, y, (cl / area.sx) | 0, 1, LIT) : infoOf(4, 0, 1, 0, LIT),
+          cr >= 0 ? faceInfo(cr % area.sx, y, (cr / area.sx) | 0, 2, LIT) : infoOf(4, 0, 2, 0, LIT)];
         const texs = [faceTex(id, meta, 0, TN), faceTex(id, meta, 1, TN), faceTex(id, meta, 1, TN)];
-        const see = WATER.has(id) || id === 20 || id === 79;
-        const wetAbove = y + 1 <= cut && WATER.has(at(x, y + 1, z));
-        const wet = (uu, vv) => { if (uu >= N || vv >= N) return false; const [xx, zz] = unturn(uu, vv, N); return WATER.has(at(xx, y, zz)); };
-        const leftWet = WATER.has(id) && wet(u, v + 1), rightWet = WATER.has(id) && wet(u + 1, v);
+        const water = WATER.has(id), see = water || id === 20 || id === 79;
+        const wetAbove = water && y + 1 <= cut && WATER.has(ids[idx + plane]);
+        const leftWet = water && cl >= 0 && WATER.has(ids[y * plane + cl]), rightWet = water && cr >= 0 && WATER.has(ids[y * plane + cr]);
         for (const [dx, dy, f, tx, ty] of CUBE) {
           if (see) {        // see-through blocks only draw the faces that look into the open
             if (f === 0 && (!topOpen || wetAbove)) continue;
@@ -826,37 +820,62 @@ function renderTerrain() {
             if (f === 2 && (!rOpen || rightWet)) continue;
           }
           const t = texs[f][ty * TN + tx];
-          if (t[3] === 0) continue;
-          let c;
-          if (id === 255) {
-            const top = f === 0 && y === cut;
-            const sh = (f === 0 ? 1 : f === 1 ? 0.7 : 0.84) * fogLight * (top ? 1.25 : 1);
-            c = [t[0] * sh, t[1] * sh, t[2] * sh];
-          } else if (glow) {
-            c = [t[0] * BASE[f], t[1] * BASE[f], t[2] * BASE[f]];
-          } else {
-            const l = lights[f]; c = [t[0] * l[0], t[1] * l[1], t[2] * l[2]];
-          }
-          if (id === 18 && t[3] < 0.5) continue;
-          const alpha = WATER.has(id) ? 0.72 : id !== 18 && t[3] < 1 ? t[3] : undefined;
-          put((py + dy) * W + px + dx, c, k, idx, alpha);
+          if (t[3] === 0 || (id === 18 && t[3] < 0.5)) continue;
+          put((py + dy) * W + px + dx, t, infos[f], idx, water ? 0.72 : id !== 18 && t[3] < 1 ? t[3] : undefined);
         }
       }
     }
+    yield;
   }
-  T = { img, key, pick, W, H, offX, offY, cut, N, SY, s, time, L };
-  cv.width = W; cv.height = H;
-  frame = new ImageData(W, H);
+  // world directions of the faces you see, for the sun's angle
+  const [x0, z0] = unturn(0, 0, N), [xu, zu] = unturn(1, 0, N), [xv, zv] = unturn(0, 1, N);
+  const normals = [[0, 1, 0], [xv - x0, 0, zv - z0], [xu - x0, 0, zu - z0]];
+  return { area, alb, info, has, key, pick, W, H, offX, offY, cut, N, SY, s, k, time, normals,
+           img: new ImageData(W, H), composedAt: -1e9, L };
+}
+
+// compose: light every pixel for the time of day (a table per light value, so it's quick)
+function lightTable(L, normals) {
+  const lut = new Float32Array(16384 * 3), strength = L.sun[1] > 0.04 && !L.nether ? 1 - L.dark : 0.35 * L.dark;
+  const dir = L.sun[1] > 0.04 && !L.nether ? L.sun : [-L.sun[0], -L.sun[1], 0], fogLight = 0.3 + 0.7 * (1 - L.dark);
+  for (let i = 0; i < 16384; i++) {
+    const skyL = i & 15, blk = i >> 4 & 15, f = i >> 8 & 3, shadow = i >> 10 & 1, mode = i >> 11;
+    if (f > 2 || mode > FULL) continue;
+    let r, g, b;
+    if (mode === FULL) r = g = b = 1;
+    else if (mode === GLOW) r = g = b = BASE[f];
+    else if (mode === FOG || mode === FOGTOP) r = g = b = (f === 0 ? 1 : f === 1 ? 0.7 : 0.84) * fogLight * (mode === FOGTOP ? 1.25 : 1);
+    else {
+      const sk = BRIGHT[Math.max(0, skyL - L.subtract)], n = normals[f];
+      const lam = Math.max(0, n[0] * dir[0] + n[1] * dir[1] + n[2] * dir[2]);
+      let shade = BASE[f] * (1 - 0.45 * strength) + (0.45 + 0.6 * lam) * 0.45 * strength;
+      if (shadow && strength > 0.05 && lam > 0) shade *= 1 - 0.38 * strength;
+      const bl = BRIGHT[blk] * BASE[f];
+      r = Math.max(sk * shade * L.tint[0], bl * 1.05); g = Math.max(sk * shade * L.tint[1], bl * 0.88); b = Math.max(sk * shade * L.tint[2], bl * 0.66);
+    }
+    lut[i * 3] = r; lut[i * 3 + 1] = g; lut[i * 3 + 2] = b;
+  }
+  return lut;
+}
+function compose(R) {
+  const time = worldTime(R.area), L = sky(time, R.area.dim), lut = lightTable(L, R.normals);
+  const d = R.img.data, { alb, info, has } = R;
+  for (let q = 0, n = R.W * R.H; q < n; q++) {
+    if (!has[q]) { d[q * 4 + 3] = 0; continue; }
+    const l = info[q] * 3;
+    d[q*4] = alb[q*3] * lut[l]; d[q*4+1] = alb[q*3+1] * lut[l+1]; d[q*4+2] = alb[q*3+2] * lut[l+2]; d[q*4+3] = 255;
+  }
+  R.lut = lut; R.L = L; R.composedAt = time;
   const bg = L.bg.map(Math.round);
   $("view").style.background = `rgb(${bg[0]},${bg[1]},${bg[2]})`;
-  $("stars").style.opacity = A.dim === -1 ? 0 : Math.max(0, L.dark * 1.3 - 0.3).toFixed(2);
+  $("stars").style.opacity = R.area.dim === -1 ? 0 : Math.max(0, L.dark * 1.3 - 0.3).toFixed(2);
 }
 
 // small things (torches, flowers, rails...) drawn in beta-map's 4 px grid, each pixel SC x SC
-function smallSprite(id, px, py, k, idx, put, W, s, light) {
+function smallSprite(id, px, py, idx, put, W, s, inf) {
+  const full = infoOf(15, 15, 0, 0, FULL);
   const P = (x, y, c, lit = true) => {
-    const col = lit ? [c[0] * light[0], c[1] * light[1], c[2] * light[2]] : c;
-    for (let j = 0; j < s; j++) for (let i = 0; i < s; i++) put((py + y * s + j) * W + px + x * s + i, col, k, idx);
+    for (let j = 0; j < s; j++) for (let i = 0; i < s; i++) put((py + y * s + j) * W + px + x * s + i, c, lit ? inf : full, idx);
   };
   if (id === 50 || id === 75 || id === 76) { P(1, 1, id === 50 ? [255, 214, 80] : [200, 40, 30], false); P(1, 2, [100, 75, 45]); }
   else if (id === 37 || id === 38) P(1, 2, id === 37 ? [255, 226, 40] : [214, 34, 34]);
@@ -950,17 +969,70 @@ function glide(dt) {
 }
 function lerpEntity(id, kind, cur) { return shown.get(kind === "me" ? "me" : id) || cur; }
 
+// The background drawing: a newer area, another view, a new cut level or (every half minute) the sun's new shadows get
+// drawn a slice per frame, then swapped in whole. Changes you make yourself (turning, detail) get bigger slices.
+let job = null, jobUrgent = false;
+function driveRaster() {
+  const want = nextA || A;
+  if (!want) return;
+  if (!job && T && T.area === want && Math.min(want.sy - 1, cutLevel(want)) !== T.cut) terrainDirty = true;
+  if (!job && T && Math.abs(worldTime() - T.time) > 600) terrainDirty = true;
+  if (terrainDirty) {
+    terrainDirty = false;
+    job = rasterize(want, SC(), view.k, Math.min(want.sy - 1, cutLevel(want)));
+    jobUrgent = !T || T.s !== SC() || T.k !== view.k;
+  }
+  if (!job) return;
+  const until = performance.now() + (!T ? 3000 : jobUrgent ? 40 : 8);
+  let r;
+  do r = job.next(); while (!r.done && performance.now() < until);
+  if (r.done) {
+    job = null;
+    T = r.value; A = T.area;
+    if (nextA === A) nextA = null;
+    compose(T);
+    cv.width = T.W; cv.height = T.H;
+    frame = new ImageData(T.W, T.H);
+  }
+}
+
+// the bot's lantern: lights the faces around it, every frame, so it moves with the bot (on the map only)
+function lantern(fd) {
+  if (!S || !S.out || !T.lut) return;
+  const a = T.area, s = T.s, W = T.W, plane = a.sx * a.sz, p = lerpEntity(0, "me", S);
+  const lx = p.x - a.x0, ly = p.y + 1 - a.y0, lz = p.z - a.z0, c = toScreen(p.x, p.y + 1, p.z);
+  const hw = 2 * s * 13, hh = 2 * s * 13 + 4 * s;
+  const x0 = Math.max(0, Math.floor(c.x - hw)), x1 = Math.min(W - 1, Math.ceil(c.x + hw));
+  const y0 = Math.max(0, Math.floor(c.y - hh)), y1 = Math.min(T.H - 1, Math.ceil(c.y + hh));
+  const { has, info, pick, alb, lut, normals } = T;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const q = y * W + x;
+    if (!has[q]) continue;
+    const inf = info[q];
+    if (inf >> 11 !== LIT) continue;
+    const id = pick[q];
+    if (id < 0) continue;
+    const n = normals[inf >> 8 & 3];
+    const bx = id % a.sx + n[0], bz = ((id / a.sx) | 0) % a.sz + n[2], by = ((id / plane) | 0) + n[1];
+    const lv = Math.round(12 - Math.abs(bx + 0.5 - lx) - Math.abs(by + 0.5 - ly) - Math.abs(bz + 0.5 - lz));
+    if (lv <= (inf >> 4 & 15)) continue;
+    const l = ((inf & ~0xF0) | lv << 4) * 3;
+    fd[q*4] = alb[q*3] * lut[l]; fd[q*4+1] = alb[q*3+1] * lut[l+1]; fd[q*4+2] = alb[q*3+2] * lut[l+2];
+  }
+}
+
 let lastFrame = performance.now(), animT = 0;
 function draw(now) {
   requestAnimationFrame(draw);
   const dt = Math.min(0.1, (now - lastFrame) / 1000);
   glide(dt); lastFrame = now; animT += dt;
-  if (T && A && Math.abs(worldTime() - T.time) > 80) terrainDirty = true;   // the sun moved: light it again
-  if (terrainDirty) renderTerrain();
+  driveRaster();
   if (!T || !S) return;
   const { W, H, key, s } = T;
+  if (Math.abs(worldTime() - T.composedAt) > 15) compose(T);     // light follows the sun (and the moon) smoothly
   frame.data.set(T.img.data);
   const fd = frame.data;
+  lantern(fd);
   const ghost = [];
   const plot1 = (x, y, c, k, always, tag) => {
     if (x < 0 || y < 0 || x >= W || y >= H) return;
