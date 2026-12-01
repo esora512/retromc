@@ -24,6 +24,7 @@ func NewFillContainerPacket(connection net.Conn, pl *player.Player) {
 	connection.Write(windowItemsPacket.Serialize())
 }
 
+
 func HandlePacket(connection net.Conn, reader *bufio.Reader, world *level.World, pl *player.Player, tracker *entities.EntityTracker) (err error) {
 	defer func() {
 		if r := recover(); r != nil {

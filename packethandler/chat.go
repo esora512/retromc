@@ -339,7 +339,7 @@ func handleChatMessageInPacket(p packets.ChatMessagePacket, pl *player.Player, w
 				world.BroadcastPacket(p.Serialize())
 			case 1:
 				pl.IsCreative = true
-				pl.Skywalk = true
+				pl.Skywalk = true 
 				p.Message = fmt.Sprintf("%s switched to Creative mode", pl.Username)
 				world.BroadcastPacket(p.Serialize())
 				sendDebugMessage(pl, "Skywalk enabled")
