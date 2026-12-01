@@ -55,6 +55,7 @@ var commandHelp = []struct {
 	{"/claim", "/claim | /claim <add | remove> [<x1> <y1> <z1> <x2> <y2> <z2>]"},
 	{"/ban", "/ban <player>"},
 	{"/clear", "/clear"},
+	{"/bot", "/bot <spawn | despawn | stop | mine <block> [count] | come | home | deposit | give | take | status | link>"},
 }
 
 func sendDebugMessage(pl *player.Player, lines ...string) {
@@ -173,6 +174,10 @@ func handleChatMessageInPacket(p packets.ChatMessagePacket, pl *player.Player, w
 		if !permitted(world, pl, message) {
 			sendNoPermission(pl, cmdName)
 			return false
+		}
+
+		if cmdName == "/bot" {
+			return handleBotCommand(world, pl, strings.Fields(message)[1:])
 		}
 
 		if strings.HasPrefix(message, "/tp") {

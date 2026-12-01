@@ -50,7 +50,7 @@ func (w *World) GetPlayerByUsername(name string) (*player.Player, bool) {
 }
 
 func (w *World) SavePlayer(pl *player.Player) {
-	if pl.Username == "" {
+	if pl.Username == "" || pl.IsBot {
 		return
 	}
 	if cur, ok := w.GetPlayerByUsername(pl.Username); ok && cur != pl {
@@ -69,7 +69,7 @@ func (w *World) SavePlayer(pl *player.Player) {
 
 func (w *World) SaveAllPlayersSync() error {
 	for _, pl := range w.Players {
-		if pl.Username == "" {
+		if pl.Username == "" || pl.IsBot {
 			continue
 		}
 		if err := SavePlayerData(w.WorldDir, pl.Username, ToPlayerData(pl)); err != nil {
@@ -729,9 +729,14 @@ func (w *World) ForEachPlayer(fn func(*player.Player)) {
 	}
 }
 
+// OnlineCount counts the people online; bots don't count
 func (w *World) OnlineCount() int {
 	n := 0
-	w.ForEachPlayer(func(*player.Player) { n++ })
+	w.ForEachPlayer(func(pl *player.Player) {
+		if !pl.IsBot {
+			n++
+		}
+	})
 	return n
 }
 

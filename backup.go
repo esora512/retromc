@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/leNicDev/retromc/level"
+	"github.com/leNicDev/retromc/packethandler"
 	"github.com/leNicDev/retromc/player"
 )
 
@@ -510,6 +511,7 @@ func flushWorld(world *level.World) error {
 			done <- err
 			return
 		}
+		packethandler.Bots.SaveSync(world)
 		done <- world.SaveAllPlayersSync()
 	})
 	return <-done

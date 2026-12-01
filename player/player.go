@@ -211,6 +211,9 @@ type Player struct {
 	SkywalkY              int32
 	SkywalkDim            int32
 	SkywalkCarpet         map[[4]int32]bool
+
+	// IsBot marks a server-side helper bot (see packethandler/bot.go): it has no client behind its connection
+	IsBot bool
 }
 
 func (pl *Player) GoToBed(x int32, y byte, z int32) {

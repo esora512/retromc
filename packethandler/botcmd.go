@@ -1,0 +1,496 @@
+package packethandler
+
+// /bot in game, and what the browser page (botweb.go) asks for. Everything here runs on the world goroutine.
+
+import (
+	"encoding/base64"
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/leNicDev/retromc/constants"
+	"github.com/leNicDev/retromc/crafting"
+	"github.com/leNicDev/retromc/entities"
+	"github.com/leNicDev/retromc/inventory"
+	"github.com/leNicDev/retromc/level"
+	"github.com/leNicDev/retromc/player"
+)
+
+var botHelp = []string{
+	"/bot spawn | despawn | stop - send your bot out, call it back, make it rest",
+	"/bot mine <block> [count] - e.g. /bot mine stone 64",
+	"/bot come - walk to you    /bot home - the chest next to you is home",
+	"/bot deposit - empty the bag into the home chest",
+	"/bot give - hand it what you hold    /bot take - get its bag",
+	"/bot status    /bot link - a code for the web page",
+}
+
+// handleBotCommand: true when your inventory changed and the client should get it again
+func handleBotCommand(w *level.World, pl *player.Player, args []string) bool {
+	if pl.IsBot {
+		return false
+	}
+	b := Bots.Get(pl.Username)
+	say := func(format string, a ...any) { sendDebugMessage(pl, fmt.Sprintf(format, a...)) }
+	if len(args) == 0 {
+		sendDebugMessage(pl, botHelp...)
+		return false
+	}
+	near := func() bool {
+		if b.pl == nil {
+			say("§cYour bot isn't out. /bot spawn")
+			return false
+		}
+		dx, dy, dz := b.pl.X-pl.X, b.pl.Y-pl.Y, b.pl.Z-pl.Z
+		if b.pl.Dimension != pl.Dimension || dx*dx+dy*dy+dz*dz > botHandReach*botHandReach {
+			say("§cStand next to your bot first")
+			return false
+		}
+		return true
+	}
+	switch strings.ToLower(args[0]) {
+	case "link":
+		say("Web code: §f%s§e (valid 10 minutes, type it with your name on the bot page)", Bots.NewLinkCode(pl.Username))
+	case "status":
+		for _, l := range botStatusLines(b) {
+			say("%s", l)
+		}
+	case "home":
+		home, ok := nearestChest(w, pl)
+		if !ok {
+			say("§cStand next to a chest to make it home")
+			return false
+		}
+		b.Home, b.HomeDim = &home, pl.Dimension
+		b.event("New home chest at %d %d %d", home.X, home.Y, home.Z)
+		say("Home chest set at %d %d %d", home.X, home.Y, home.Z)
+	case "give":
+		if !near() {
+			return false
+		}
+		it := pl.Inventory.Items[pl.HotbarSlot]
+		if it.TypeId == -1 {
+			say("§cHold the stack you want to give")
+			return false
+		}
+		before, name := it.Count, itemName(it.TypeId, it.Metadata)
+		b.pl.Inventory.PickupItem(&it)
+		if it.Count == before {
+			say("§cIts bag is full")
+			return false
+		}
+		if it.Count == 0 {
+			it = inventory.EmptyItem()
+		}
+		pl.Inventory.Items[pl.HotbarSlot] = it
+		sendEquipmentChangeForHotbarSlot(w, pl)
+		b.event("Got %d %s from you", before-it.Count, name)
+		say("Handed over")
+		return true
+	case "take":
+		if !near() {
+			return false
+		}
+		n := 0
+		for i := inventory.MainInventoryStart; i <= inventory.HotbarEnd; i++ {
+			it := b.pl.Inventory.Items[i]
+			if it.TypeId == -1 {
+				continue
+			}
+			before := it.Count
+			pl.Inventory.PickupItem(&it)
+			n += int(before - it.Count)
+			if it.Count == 0 {
+				it = inventory.EmptyItem()
+			}
+			b.pl.Inventory.Items[i] = it
+		}
+		sendEquipmentChangeForHotbarSlot(w, b.pl)
+		say("Took %d items from your bot", n)
+		return true
+	default:
+		var extra []string
+		if len(args) > 1 {
+			extra = args[1:]
+		}
+		msg, err := BotCommand(w, b, strings.ToLower(args[0]), extra, remoteIP(pl.Connection))
+		if err != nil {
+			say("§c%s", err.Error())
+			return false
+		}
+		say("%s", msg)
+	}
+	return false
+}
+
+// BotCommand runs one order, from chat or the web page. ip: where it came from (for the one-bot-per-address rule).
+func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (string, error) {
+	switch cmd {
+	case "spawn":
+		if err := Bots.Spawn(w, b, ip); err != nil {
+			return "", err
+		}
+		return "Your bot is out", nil
+	case "despawn", "recall":
+		if b.pl == nil {
+			return "", fmt.Errorf("your bot isn't out")
+		}
+		b.event("Clocked out")
+		Bots.Despawn(w, b)
+		Bots.Save(w)
+		return "Your bot went home for the day", nil
+	}
+	if b.pl == nil {
+		return "", fmt.Errorf("your bot isn't out, spawn it first")
+	}
+	switch cmd {
+	case "stop":
+		b.setTask(BotTask{})
+		b.event("Stopped")
+		return "Stopped", nil
+	case "mine":
+		if len(args) == 0 {
+			return "", fmt.Errorf("mine what? %s", strings.Join(MineableNames(), ", "))
+		}
+		id, ok := BlockIdByName(args[0])
+		if !ok {
+			return "", fmt.Errorf("it can mine: %s", strings.Join(MineableNames(), ", "))
+		}
+		count := 64
+		if len(args) > 1 {
+			n, err := strconv.Atoi(args[1])
+			if err != nil || n < 1 || n > 2304 {
+				return "", fmt.Errorf("count: 1 to 2304")
+			}
+			count = n
+		}
+		b.setTask(BotTask{Kind: "mine", Block: id, Want: count})
+		b.event("New job: mine %d %s", count, blockName(id))
+		return fmt.Sprintf("Mining %d %s", count, blockName(id)), nil
+	case "come":
+		owner, ok := w.GetPlayerByUsername(b.Owner)
+		if !ok || owner.IsBot || !owner.LoggedIn || owner.Dimension != b.pl.Dimension {
+			return "", fmt.Errorf("you need to be online, in the bot's dimension")
+		}
+		b.setTask(BotTask{Kind: "come"})
+		b.event("Coming to you")
+		return "On its way", nil
+	case "goto":
+		if len(args) < 3 {
+			return "", fmt.Errorf("goto x y z")
+		}
+		var c [3]int
+		for i := range c {
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				return "", fmt.Errorf("goto x y z")
+			}
+			c[i] = n
+		}
+		goal := BlockPos{int32(c[0]), int32(c[1]), int32(c[2])}
+		dx, dz := float64(goal.X)-b.pl.X, float64(goal.Z)-b.pl.Z
+		if dx*dx+dz*dz > 64*64 {
+			return "", fmt.Errorf("that's too far, pick somewhere within 64 blocks")
+		}
+		b.setTask(BotTask{Kind: "goto", Goal: goal})
+		b.event("Walking to %d %d %d", goal.X, goal.Y, goal.Z)
+		return "Walking there", nil
+	case "sethome":
+		if len(args) < 3 {
+			return "", fmt.Errorf("sethome x y z")
+		}
+		var c [3]int32
+		for i := range c {
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				return "", fmt.Errorf("sethome x y z")
+			}
+			c[i] = int32(n)
+		}
+		if w.GetChest(c[0], c[1], c[2], b.pl.Dimension) == nil {
+			return "", fmt.Errorf("that's not a chest")
+		}
+		if owner, ok := w.ClaimOwner(c[0], c[1], c[2], b.pl.Dimension); ok && owner != b.Owner {
+			return "", fmt.Errorf("that chest is in %s's claim", owner)
+		}
+		home := BlockPos{c[0], c[1], c[2]}
+		b.Home, b.HomeDim = &home, b.pl.Dimension
+		b.event("New home chest at %d %d %d", home.X, home.Y, home.Z)
+		return "Home set", nil
+	case "deposit":
+		if b.Home == nil {
+			return "", fmt.Errorf("set a home chest first (/bot home next to a chest)")
+		}
+		b.setTask(BotTask{Kind: "deposit"})
+		return "Going home to put things away", nil
+	}
+	return "", fmt.Errorf("unknown order %q, try /bot", cmd)
+}
+
+func nearestChest(w *level.World, pl *player.Player) (BlockPos, bool) {
+	f := BlockPos{int32(math.Floor(pl.X)), int32(math.Floor(pl.Y)), int32(math.Floor(pl.Z))}
+	best, found := 1e9, BlockPos{}
+	for dy := int32(-2); dy <= 3; dy++ {
+		for dz := int32(-3); dz <= 3; dz++ {
+			for dx := int32(-3); dx <= 3; dx++ {
+				p := f.add(dx, dy, dz)
+				if w.GetChest(p.X, p.Y, p.Z, pl.Dimension) == nil {
+					continue
+				}
+				if d := float64(dx*dx + dy*dy + dz*dz); d < best {
+					best, found = d, p
+				}
+			}
+		}
+	}
+	return found, best < 1e9
+}
+
+func botStatusLines(b *Bot) []string {
+	if b.pl == nil {
+		return []string{"Your bot is off duty. /bot spawn"}
+	}
+	lines := []string{fmt.Sprintf("%s at %d %d %d, %d/20 HP: %s", BotName(b.Owner), int(b.pl.X), int(b.pl.Y), int(b.pl.Z), b.pl.HP, b.status)}
+	total := 0
+	for _, n := range b.Stats.Mined {
+		total += n
+	}
+	lines = append(lines, fmt.Sprintf("Mined %d blocks, walked %d blocks, %d kills, %d deaths", total, int(b.Stats.Walked), b.Stats.Kills, b.Stats.Deaths))
+	return lines
+}
+
+// ---------------------------------------------------------------- what the web page sees
+
+type BotItemView struct {
+	Slot   int    `json:"slot"`
+	Id     int16  `json:"id"`
+	Meta   uint16 `json:"meta"`
+	Count  byte   `json:"count"`
+	Name   string `json:"name"`
+	MaxDur int    `json:"maxDur,omitempty"`
+}
+
+type BotView struct {
+	Owner    string        `json:"owner"`
+	Name     string        `json:"name"`
+	Out      bool          `json:"out"`
+	OwnerOn  bool          `json:"ownerOnline"`
+	X        float64       `json:"x"`
+	Y        float64       `json:"y"`
+	Z        float64       `json:"z"`
+	Dim      int32         `json:"dim"`
+	Yaw      float32       `json:"yaw"`
+	HP       int16         `json:"hp"`
+	Status   string        `json:"status"`
+	Anim     string        `json:"anim"`
+	Task     BotTask       `json:"task"`
+	TaskName string        `json:"taskBlock,omitempty"`
+	Dig      *BotDigView   `json:"dig,omitempty"`
+	Break    *BotDigView   `json:"break,omitempty"`
+	Path     []BlockPos    `json:"path"`
+	Items    []BotItemView `json:"items"`
+	Held     int           `json:"held"`
+	Stats    BotStats      `json:"stats"`
+	Log      []BotEvent    `json:"log"`
+	Home     *BlockPos     `json:"home,omitempty"`
+	Death    *BotMark      `json:"death,omitempty"`
+	Tick     int64         `json:"tick"`
+	Mineable []string      `json:"mineable"`
+	Entities []BotEntity   `json:"entities"`
+}
+
+type BotDigView struct {
+	X        int32   `json:"x"`
+	Y        int32   `json:"y"`
+	Z        int32   `json:"z"`
+	Block    byte    `json:"block"`
+	Progress float64 `json:"progress"`
+	Ago      int64   `json:"ago,omitempty"`
+}
+
+type BotEntity struct {
+	Kind string  `json:"kind"` // player, bot, mob, item
+	Name string  `json:"name"`
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	Z    float64 `json:"z"`
+	Id   int32   `json:"id"`
+	Item int32   `json:"item,omitempty"`
+}
+
+func (b *Bot) View(w *level.World) BotView {
+	v := BotView{Owner: b.Owner, Name: BotName(b.Owner), Out: b.pl != nil, Status: b.status, Anim: b.anim,
+		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
+	if v.Status == "" {
+		v.Status = "Off duty"
+	}
+	if b.Task.Kind == "mine" {
+		v.TaskName = blockName(b.Task.Block)
+	}
+	for _, id := range BotMineable {
+		v.Mineable = append(v.Mineable, blockName(id))
+	}
+	if owner, ok := w.GetPlayerByUsername(b.Owner); ok && owner.LoggedIn && !owner.IsBot {
+		v.OwnerOn = true
+	}
+	for i := len(b.Log) - 1; i >= 0; i-- {
+		v.Log = append(v.Log, b.Log[i])
+	}
+	items := b.Items
+	if b.pl != nil {
+		pl := b.pl
+		items = pl.Inventory.Items
+		v.X, v.Y, v.Z, v.Dim, v.Yaw, v.HP, v.Held = pl.X, pl.Y, pl.Z, pl.Dimension, pl.Yaw, pl.HP, int(pl.HotbarSlot)
+		if b.dig != nil {
+			v.Dig = &BotDigView{X: b.dig.Pos.X, Y: b.dig.Pos.Y, Z: b.dig.Pos.Z, Block: b.dig.Block, Progress: float64(b.dig.Progress) / float64(max(1, b.dig.Need))}
+		}
+		if lb := b.lastBreak; lb != nil && Bots.tick-lb.Tick < 40 {
+			v.Break = &BotDigView{X: lb.Pos.X, Y: lb.Pos.Y, Z: lb.Pos.Z, Block: lb.Block, Ago: Bots.tick - lb.Tick}
+		}
+		if len(b.path) > 0 {
+			v.Path = append(v.Path, b.path[:min(len(b.path), 64)]...)
+		}
+		v.Entities = nearbyEntities(w, b, pl.X, pl.Z, pl.Dimension)
+	} else if b.Pos != nil {
+		v.X, v.Y, v.Z, v.Dim = b.Pos.X, b.Pos.Y, b.Pos.Z, b.Pos.Dim
+	} else if b.Home != nil {
+		v.X, v.Y, v.Z, v.Dim = float64(b.Home.X)+0.5, float64(b.Home.Y)+1, float64(b.Home.Z)+0.5, b.HomeDim
+	}
+	for i, it := range items {
+		if it.TypeId == -1 || i < inventory.MainInventoryStart {
+			continue
+		}
+		iv := BotItemView{Slot: i, Id: it.TypeId, Meta: it.Metadata, Count: it.Count, Name: itemName(it.TypeId, it.Metadata)}
+		if kind, _ := toolOf(it.TypeId); kind != "" {
+			iv.MaxDur = int(crafting.Durability(it.TypeId))
+		}
+		v.Items = append(v.Items, iv)
+	}
+	return v
+}
+
+func nearbyEntities(w *level.World, b *Bot, x, z float64, dim int32) []BotEntity {
+	out := []BotEntity{}
+	for _, e := range w.Entities {
+		if e.GetDim() != dim {
+			continue
+		}
+		ex, ey, ez := e.GetPosition()
+		if math.Abs(ex-x) > 32 || math.Abs(ez-z) > 32 {
+			continue
+		}
+		be := BotEntity{X: ex, Y: ey, Z: ez, Id: e.GetEntityId()}
+		switch t := e.(type) {
+		case *player.Player:
+			if !t.LoggedIn || t == b.pl || t.HP <= 0 {
+				continue
+			}
+			be.Kind, be.Name = "player", t.Username
+			if t.IsBot {
+				be.Kind = "bot"
+			}
+		case *entities.Mob:
+			if t.GetHP() <= 0 {
+				continue
+			}
+			be.Kind, be.Name = "mob", strings.ToLower(t.GetName())
+		case *entities.DroppedItem:
+			be.Kind, be.Item = "item", t.ItemId
+		default:
+			continue
+		}
+		out = append(out, be)
+		if len(out) >= 120 {
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Id < out[j].Id })
+	return out
+}
+
+// BotArea is a box of blocks around the bot, for the map. Blocks a player couldn't see (touching nothing see-
+// through) are sent as 255, so the page can't be used as an x-ray. Chunks that aren't loaded are 254.
+type BotArea struct {
+	X0     int32  `json:"x0"`
+	Y0     int32  `json:"y0"`
+	Z0     int32  `json:"z0"`
+	SX     int    `json:"sx"`
+	SY     int    `json:"sy"`
+	SZ     int    `json:"sz"`
+	Dim    int32  `json:"dim"`
+	Blocks string `json:"blocks"` // base64, index (y*SZ + z)*SX + x
+	Meta   string `json:"meta"`   // base64, the same layout (wool colours, log kinds...)
+}
+
+const botAreaRadius, botAreaDown, botAreaUp = 24, 24, 16
+
+func (b *Bot) Area(w *level.World) BotArea {
+	v := b.View(w)
+	cx, cy, cz := int32(math.Floor(v.X)), int32(math.Floor(v.Y)), int32(math.Floor(v.Z))
+	a := BotArea{X0: cx - botAreaRadius, Z0: cz - botAreaRadius, Y0: max(0, cy-botAreaDown), Dim: v.Dim}
+	top := min(127, cy+botAreaUp)
+	a.SX, a.SZ, a.SY = 2*botAreaRadius, 2*botAreaRadius, int(top-a.Y0+1)
+	n := a.SX * a.SY * a.SZ
+	ids, meta := make([]byte, n), make([]byte, n)
+	clear := make([]bool, n)
+	idx := func(x, y, z int) int { return (y*a.SZ+z)*a.SX + x }
+	for z := 0; z < a.SZ; z++ {
+		for x := 0; x < a.SX; x++ {
+			wx, wz := a.X0+int32(x), a.Z0+int32(z)
+			loaded := w.IsLoaded(wx, wz, a.Dim)
+			for y := 0; y < a.SY; y++ {
+				i := idx(x, y, z)
+				if !loaded {
+					ids[i] = 254
+					continue
+				}
+				blk := w.GetBlock(wx, byte(a.Y0+int32(y)), wz, a.Dim)
+				ids[i], meta[i] = blk.TypeId, blk.Metadata
+				clear[i] = seeThrough(blk)
+			}
+		}
+	}
+	hidden := make([]bool, n)
+	for y := 0; y < a.SY; y++ {
+		for z := 0; z < a.SZ; z++ {
+			for x := 0; x < a.SX; x++ {
+				i := idx(x, y, z)
+				if clear[i] || ids[i] == 254 {
+					continue
+				}
+				seen := y == a.SY-1 && a.Y0+int32(y) == 127
+				for _, d := range sixSides {
+					nx, ny, nz := x+int(d[0]), y+int(d[1]), z+int(d[2])
+					if nx < 0 || ny < 0 || nz < 0 || nx >= a.SX || ny >= a.SY || nz >= a.SZ {
+						continue // the box's edge: what's beyond is unknown, don't give it away
+					}
+					if clear[idx(nx, ny, nz)] {
+						seen = true
+						break
+					}
+				}
+				hidden[i] = !seen
+			}
+		}
+	}
+	for i := range ids {
+		if hidden[i] {
+			ids[i], meta[i] = 255, 0
+		}
+	}
+	a.Blocks = base64.StdEncoding.EncodeToString(ids)
+	a.Meta = base64.StdEncoding.EncodeToString(meta)
+	return a
+}
+
+// seeThrough: light (and eyes) get past it
+func seeThrough(b constants.WBlock) bool {
+	switch b.TypeId {
+	case 0, 6, 8, 9, 10, 11, 18, 20, 27, 28, 30, 31, 32, 37, 38, 39, 40, 50, 51, 55, 59, 63, 64, 65, 66, 68, 69, 70,
+		71, 72, 75, 76, 77, 78, 79, 81, 83, 85, 90, 92, 93, 94, 96:
+		return true
+	}
+	return false
+}

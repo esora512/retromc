@@ -55,5 +55,14 @@ Set `DISCORD_TOKEN` (bot token) and `DISCORD_CHANNEL_ID` (chat channel) to bridg
 
 Bot setup: enable the **Message Content** intent in the Developer Portal and invite the bot with *View Channel*, *Send Messages*, *Embed Links* and *Manage Webhooks* (used to post chat under each player's name and skin face).
 
+## Bots (second monitor content)
+Every player can own one helper bot. It's a real player on the server (named `~yourname`, a name no client can join with), so others see it walking, digging and fighting. It digs at normal survival speed through the same code as a real dig packet, so reach, claims, tool wear and drops all apply. It only tunnels through natural blocks, never next to water or lava, and only goes for ores it can see (no x-ray).
+
+In game: `/bot spawn`, `/bot mine stone 64`, `/bot come`, `/bot home` (next to a chest: it empties its bag there when full or done), `/bot deposit`, `/bot give` / `/bot take` (hand items over when you stand next to it), `/bot stop`, `/bot despawn`, `/bot status`.
+
+From the browser: start the server with `--web localhost:8080` (or `BOT_WEB_ADDR`), open http://localhost:8080/bot/, and sign in with your name and the code from `/bot link` (offline accounts can use their `/register` password). The page shows an isometric map around the bot (drawn like [beta-map](https://github.com/esora512/beta-map); blocks nobody could see show as dark rock), its bag, what it got done and a log. Click the map to send it somewhere or to make a chest its home.
+
+Limits: one bot per account, one running bot per IP address, 10 bots on the server. Bots keep their chunks loaded and are saved in `saves/bots.json`; the ones that were out come back after a restart. Behind your own reverse proxy, set `BOT_WEB_TRUST_PROXY=1` so the IP limit uses `X-Forwarded-For`.
+
 ## AI Policy
 AI use in this repo is okay. The main goal is to have fun and realize ideas. Avoid pushing massive amount of lines of code.

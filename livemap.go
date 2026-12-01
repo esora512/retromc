@@ -29,7 +29,7 @@ func startLivemap(world *level.World) {
 					ps := []livePlayer{}
 					world.ForEachPlayer(func(pl *player.Player) {
 						name := map[int32]string{0: "overworld", -1: "nether", level.SkyDim: "sky"}[pl.Dimension]
-						if name == "" {
+						if name == "" || pl.IsBot {
 							return
 						}
 						ps = append(ps, livePlayer{pl.Username, pl.X, pl.Y, pl.Z, name})

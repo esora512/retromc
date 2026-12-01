@@ -135,6 +135,9 @@ func init() {
 }
 
 func isNormalCube(b constants.WBlock) bool    { return blockTable[b.TypeId].normalCube }
+
+// HasNoCollision reports whether something can walk through the block (air, flowers, torches, rails...)
+func HasNoCollision(b constants.WBlock) bool { return blockTable[b.TypeId].shape == shapeNone }
 func IsNormalCube(b constants.WBlock) bool    { return isNormalCube(b) }
 func isSolidMaterial(b constants.WBlock) bool { return blockTable[b.TypeId].solidMaterial }
 

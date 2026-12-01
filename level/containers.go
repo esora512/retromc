@@ -332,6 +332,11 @@ func (w *World) SetSign(x, y, z, dim int32, lines [4]string) bool {
 	return true
 }
 
+// MarkContainerChanged makes the next save write the chunk holding a container whose items changed
+func (w *World) MarkContainerChanged(x, z, dim int32) {
+	w.GetOrCreateChunk(WorldToChunkCoord(x), WorldToChunkCoord(z), dim).HasChanged = true
+}
+
 func (w *World) SignLines(x, y, z, dim int32) ([4]string, bool) {
 	lines, ok := w.Containers.Signs[containerKey(x, y, z, dim)]
 	return lines, ok

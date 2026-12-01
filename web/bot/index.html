@@ -1,0 +1,868 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bot Control</title>
+<!-- The retromc bot page. The map drawing (4-pixel isometric cubes, drawn back to front) and its colours come from
+     beta-map (MIT licence, https://github.com/esora512/beta-map); the look is beta-map's Pocket Edition GUI.
+     Monocraft font: SIL Open Font License, Monocraft-OFL.txt. -->
+<style>
+  @font-face { font-family: Monocraft; src: url("Monocraft.ttf") format("truetype"); font-display: swap; }
+  :root { --u: 2px;
+          --bg: #2a2626; --edge: #000;
+          --face: #938681; --face-hi: #b9b0ac; --face-lo: #534a4f;
+          --btn: #978884; --btn-hover: #a69793; --btn-hi: #bab0aa; --btn-lo: #2a2829;
+          --down: #726467; --down-hi: #b9aeab; --down-lo: #2b2628;
+          --well: #a89995; --slot: #8b8b8b; --slot-hi: #fff; --slot-lo: #373737;
+          --text: #fff; --shadow: #3f3f3f; --dim: #c3b9b4; --dim-shadow: #6f6669;
+          --good: #6dff5a; --good-shadow: #1b3f16; --bad: #ff6b5a; --bad-shadow: #3f1616; --gold: #f2c94c;
+          --font: Monocraft, ui-monospace, Consolas, monospace; }
+  @media (max-width: 600px) { :root { --u: 1.5px; } }
+  * { border-radius: 0 !important; box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+               font: calc(9 * var(--u)) / calc(11 * var(--u)) var(--font); }
+  body { display: flex; flex-direction: column; min-height: 100vh; }
+  p { margin: 0; }
+  .dim { color: var(--dim); text-shadow: var(--u) var(--u) 0 var(--dim-shadow); }
+  .good { color: var(--good); text-shadow: var(--u) var(--u) 0 var(--good-shadow); }
+  .bad { color: var(--bad); text-shadow: var(--u) var(--u) 0 var(--bad-shadow); }
+
+  /* the outer frame and sunk wells, as on beta-map */
+  .panel { background: var(--face); text-shadow: var(--u) var(--u) 0 var(--shadow);
+           border: calc(2 * var(--u)) solid; border-color: var(--face-hi) var(--face-lo) var(--face-lo) var(--face-hi);
+           box-shadow: 0 0 0 var(--u) var(--edge); padding: calc(4 * var(--u)); }
+  .well { background: var(--well); border: solid; border-width: calc(2 * var(--u)) var(--u);
+          border-color: var(--down-lo) var(--down-hi) var(--down-hi) var(--down-lo); padding: calc(3 * var(--u)); }
+  h2 { font: inherit; margin: 0 0 calc(3 * var(--u)); }
+
+  button, select, input { font: inherit; color: var(--text); }
+  button { background: var(--btn); cursor: pointer; text-shadow: var(--u) var(--u) 0 var(--shadow);
+           border: solid; border-width: calc(2 * var(--u)) var(--u) var(--u) var(--u);
+           border-color: var(--btn-hi) var(--btn-lo) var(--btn-lo) var(--btn-hi);
+           padding: calc(3 * var(--u)) calc(4 * var(--u)) calc(4 * var(--u)); }
+  button:hover { background: var(--btn-hover); }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: var(--u) solid var(--gold); outline-offset: var(--u); }
+  button:active, button[aria-pressed="true"] { background: var(--down); padding-top: calc(4 * var(--u)); padding-bottom: calc(3 * var(--u));
+           border-color: var(--down-lo) var(--down-hi) var(--down-hi) var(--down-lo); }
+  button:disabled { color: var(--dim); text-shadow: var(--u) var(--u) 0 var(--dim-shadow); cursor: default; background: var(--btn); }
+  button.go { background: #5d8a45; border-color: #8fc06f #20321a #20321a #8fc06f; }
+  button.go:hover { background: #6a9a50; }
+  button.stop { background: #9a5048; border-color: #c98a82 #3a1a17 #3a1a17 #c98a82; }
+  select, input { background: #000; border: var(--u) solid #a0a0a0; padding: calc(2 * var(--u)) calc(3 * var(--u)); min-width: 0; }
+  .row { display: flex; gap: calc(3 * var(--u)); align-items: stretch; flex-wrap: wrap; }
+  .row > * { flex: 1 1 auto; }
+
+  /* ---- sign in */
+  #login { margin: auto; width: min(calc(170 * var(--u)), calc(100vw - 32px)); display: grid; gap: calc(4 * var(--u)); }
+  #login label { display: grid; gap: var(--u); }
+  #login input { width: 100%; }
+  #login .err { min-height: calc(11 * var(--u)); }
+
+  /* ---- the app */
+  #app { flex: 1; display: grid; grid-template-columns: 1fr calc(156 * var(--u)); gap: calc(5 * var(--u));
+         padding: calc(5 * var(--u)); min-height: 0; }
+  @media (max-width: 900px) { #app { grid-template-columns: 1fr; } }
+  #mapPanel { position: sticky; top: calc(5 * var(--u)); height: calc(100vh - 10 * var(--u)); display: flex; flex-direction: column;
+              gap: calc(3 * var(--u)); padding: calc(3 * var(--u)); }
+  @media (max-width: 900px) { #mapPanel { position: relative; top: 0; height: 70vh; } }
+  #view { position: relative; flex: 1; overflow: hidden; background: #c0d8ff; cursor: grab; touch-action: none; min-height: 300px; }
+  #view.nether { background: #330808; }
+  #view.dragging { cursor: grabbing; }
+  #cv { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; transform-origin: 0 0; }
+  .tag { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; pointer-events: none; color: #fff;
+         background: rgba(0,0,0,.45); padding: 0 calc(2 * var(--u)) var(--u); text-shadow: var(--u) var(--u) 0 var(--shadow); }
+  .tag.me { color: var(--gold); }
+  #mapbar { display: flex; gap: calc(3 * var(--u)); flex-wrap: wrap; align-items: center; }
+  #mapbar .sp { flex: 1; }
+  #mapbar button { min-width: calc(20 * var(--u)); }
+  #menu { position: absolute; z-index: 5; display: grid; gap: calc(2 * var(--u)); padding: calc(3 * var(--u)); min-width: calc(90 * var(--u)); }
+  #menu p { margin-bottom: var(--u); }
+  #bubble { position: absolute; left: calc(6 * var(--u)); top: calc(6 * var(--u)); padding: calc(2 * var(--u)) calc(4 * var(--u)) calc(3 * var(--u));
+            pointer-events: none; max-width: calc(100% - 12 * var(--u)); }
+
+  #side { display: flex; flex-direction: column; gap: calc(5 * var(--u)); min-width: 0; }
+  #who { display: flex; gap: calc(4 * var(--u)); align-items: center; }
+  #who h1 { font: inherit; margin: 0; flex: 1; }
+  #hearts { image-rendering: pixelated; display: block; }
+  #status { margin-top: calc(2 * var(--u)); }
+  .bar { height: calc(5 * var(--u)); background: #3a3a3a; border: var(--u) solid #000; margin-top: calc(3 * var(--u)); }
+  .bar i { display: block; height: 100%; background: var(--good); box-shadow: inset 0 calc(-1 * var(--u)) 0 #3c9c2c; }
+  #msg { min-height: calc(11 * var(--u)); margin-top: calc(3 * var(--u)); }
+  #orders { display: grid; gap: calc(3 * var(--u)); }
+  #mineRow select { flex: 3 1 0; }
+  #mineRow input { flex: 1 1 0; width: calc(30 * var(--u)); }
+
+  /* the bag: Minecraft's inventory slots */
+  #bag { display: grid; grid-template-columns: repeat(9, 1fr); gap: 0; background: #c6c6c6; padding: calc(3 * var(--u));
+         border: calc(2 * var(--u)) solid; border-color: #fff #555 #555 #fff; }
+  .slot { position: relative; aspect-ratio: 1; background: var(--slot); border: var(--u) solid;
+          border-color: var(--slot-lo) var(--slot-hi) var(--slot-hi) var(--slot-lo); }
+  .slot canvas { position: absolute; left: 6%; top: 6%; width: 88%; height: 88%; image-rendering: pixelated; }
+  .slot b { position: absolute; right: var(--u); bottom: 0; font-weight: normal; text-shadow: var(--u) var(--u) 0 var(--shadow); }
+  .slot.held { outline: var(--u) solid #fff; outline-offset: calc(-2 * var(--u)); }
+  .slot .dur { position: absolute; left: 12%; right: 12%; bottom: 6%; height: calc(2 * var(--u)); background: #000; }
+  .slot .dur i { display: block; height: 50%; }
+  .hotgap { grid-column: 1 / -1; height: calc(4 * var(--u)); }
+
+  #tiles { display: grid; grid-template-columns: 1fr 1fr; gap: calc(3 * var(--u)); }
+  .tile { display: grid; gap: var(--u); }
+  .well .dim { color: #3f3a3a; text-shadow: none; }
+  .tile b { font-weight: normal; font-size: calc(18 * var(--u)); line-height: calc(20 * var(--u)); }
+  #mined { display: grid; gap: calc(2 * var(--u)); margin-top: calc(4 * var(--u)); }
+  .minedRow { display: flex; align-items: center; gap: calc(4 * var(--u)); }
+  .minedRow canvas { width: calc(10 * var(--u)); height: calc(10 * var(--u)); image-rendering: pixelated; }
+  .minedRow span { flex: 1; }
+  #log { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2 * var(--u)); max-height: calc(130 * var(--u)); overflow: auto; }
+  #log li { display: grid; grid-template-columns: calc(34 * var(--u)) 1fr; gap: calc(3 * var(--u)); }
+</style>
+</head>
+<body>
+
+<form id="login" class="panel" hidden>
+  <h2>Bot control</h2>
+  <p class="dim">Send your bot to work while you're away. In game, type <span class="good">/bot link</span> for a code.</p>
+  <div class="well" style="display:grid;gap:calc(4 * var(--u))">
+    <label>Minecraft name <input id="lname" autocomplete="username" maxlength="16" required></label>
+    <label id="lcodeL">Code from /bot link <input id="lcode" autocomplete="one-time-code" maxlength="8"></label>
+    <label id="lpassL" hidden>Password (/register) <input id="lpass" type="password" autocomplete="current-password"></label>
+  </div>
+  <div class="row"><button class="go" type="submit">Sign in</button><button type="button" id="lswap">Use password</button></div>
+  <p class="err bad" id="lerr"></p>
+</form>
+
+<main id="app" hidden>
+  <section id="mapPanel" class="panel">
+    <div id="mapbar">
+      <button id="rotL" title="Turn left">&lt;</button><button id="rotR" title="Turn right">&gt;</button>
+      <button id="zoomOut" title="Zoom out">-</button><button id="zoomIn" title="Zoom in">+</button>
+      <button id="cutBtn" title="Cut away what's above the bot">Cut: auto</button>
+      <button id="followBtn" aria-pressed="true">Follow</button>
+      <span class="sp"></span>
+      <span class="dim" id="coords"></span>
+    </div>
+    <div id="view">
+      <canvas id="cv"></canvas>
+      <div id="tags"></div>
+      <div id="bubble" class="panel" hidden></div>
+      <div id="menu" class="panel" hidden></div>
+    </div>
+  </section>
+
+  <aside id="side">
+    <section class="panel">
+      <div id="who"><h1 id="botName">~bot</h1><canvas id="hearts" width="81" height="9"></canvas></div>
+      <p id="status" class="dim">...</p>
+      <div class="bar" id="taskBar" hidden><i id="taskFill" style="width:0"></i></div>
+      <p id="where" class="dim"></p>
+    </section>
+
+    <section class="panel" id="orders">
+      <h2>Orders</h2>
+      <div class="row">
+        <button id="spawnBtn" class="go">Send out</button>
+        <button id="stopBtn" class="stop">Stop</button>
+      </div>
+      <div class="row" id="mineRow">
+        <select id="mineSel" aria-label="Block to mine"></select>
+        <input id="mineCount" type="number" min="1" max="2304" value="64" aria-label="How many">
+        <button id="mineBtn" class="go">Mine</button>
+      </div>
+      <div class="row">
+        <button id="comeBtn">Come to me</button>
+        <button id="homeBtn">Unload at home</button>
+      </div>
+      <p class="dim">Click the map to walk somewhere, or click a chest to make it home.</p>
+      <p id="msg"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Bag</h2>
+      <div id="bag"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Done so far</h2>
+      <div id="tiles"></div>
+      <div id="mined"></div>
+    </section>
+
+    <section class="panel">
+      <h2>What happened</h2>
+      <ul id="log"></ul>
+      <div class="row" style="margin-top:calc(4 * var(--u))"><button id="logout">Sign out</button></div>
+    </section>
+  </aside>
+</main>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- colours (Beta 1.7.3 block ids), from beta-map
+const COL = {1:[125,125,125],2:[106,160,64],3:[134,96,67],4:[112,112,112],5:[180,144,90],7:[60,60,60],
+  8:[48,86,200],9:[48,86,200],10:[214,96,20],11:[214,96,20],12:[219,211,160],13:[136,126,126],14:[150,140,110],
+  15:[140,128,120],16:[100,100,100],17:[102,81,50],18:[56,108,36],19:[195,195,80],20:[205,232,240],21:[100,110,150],
+  22:[30,67,140],23:[110,110,110],24:[216,203,155],25:[100,67,50],26:[160,35,35],27:[150,120,80],28:[150,120,80],
+  29:[110,110,90],30:[220,220,220],33:[110,110,90],34:[110,110,90],35:[222,222,222],41:[250,215,60],42:[220,220,220],
+  43:[165,165,165],44:[165,165,165],45:[150,80,65],46:[200,60,40],47:[120,90,50],48:[80,110,80],49:[24,20,36],
+  51:[240,140,30],52:[30,50,70],53:[180,144,90],54:[150,105,40],56:[129,140,143],57:[100,220,215],58:[140,95,55],
+  59:[150,170,50],60:[110,75,45],61:[95,95,95],62:[95,95,95],64:[150,115,70],65:[160,125,75],67:[112,112,112],
+  71:[190,190,190],73:[132,107,107],74:[132,107,107],78:[240,250,250],79:[165,195,245],80:[240,250,250],81:[20,120,30],
+  82:[160,165,180],83:[140,190,90],84:[100,67,50],85:[150,115,70],86:[200,120,20],87:[120,52,50],88:[85,65,50],
+  89:[245,225,140],90:[130,50,210],91:[220,140,30],92:[230,220,220],93:[150,150,150],94:[150,150,150],95:[150,105,40],96:[130,100,60]};
+const WOOL = [[222,222,222],[234,128,56],[190,74,201],[110,140,210],[196,180,30],[65,174,56],[208,132,153],[64,64,64],
+  [155,161,161],[46,110,137],[126,61,181],[46,56,141],[79,50,31],[53,70,27],[150,52,48],[25,22,22]];
+const OTHER = [150,150,150], HIDDEN = [52,48,58];
+const ORE = {14:[240,210,70],15:[216,175,147],16:[24,24,24],21:[40,70,190],56:[110,236,230],73:[220,20,20],74:[255,60,60]};
+const LOGS = [[102,81,50],[58,42,26],[206,203,190]];
+// see-through: light gets past it (the same list as the server's)
+const CLEAR = new Uint8Array(256);
+for (const id of [0,6,8,9,10,11,18,20,27,28,30,31,32,37,38,39,40,50,51,55,59,63,64,65,66,68,69,70,71,72,75,76,77,78,79,81,83,85,90,92,93,94,96,254]) CLEAR[id] = 1;
+const SMALL = new Set([6,27,28,31,32,37,38,39,40,50,51,55,59,63,65,66,68,69,70,72,75,76,77,78,83]);
+const WATER = new Set([8,9]), LAVA = new Set([10,11]);
+const SAND_LIKE = new Set([12,13,3,2,87,88,24,1,4]);
+
+// ---------------------------------------------------------------- talking to the server
+let token = null;
+try { token = localStorage.getItem("retromc-bot-token"); } catch (e) {}
+const $ = id => document.getElementById(id);
+
+async function api(path, body) {
+  const opt = { headers: { "Authorization": "Bearer " + token }, cache: "no-store" };
+  if (body !== undefined) { opt.method = "POST"; opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
+  const r = await fetch("api/" + path, opt);
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (r.status === 401) { signOut(false); throw new Error(data.error || "sign in"); }
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+
+function signOut(tell) {
+  if (tell && token) api("logout", {}).catch(() => {});
+  token = null;
+  try { localStorage.removeItem("retromc-bot-token"); } catch (e) {}
+  $("app").hidden = true; $("login").hidden = false;
+}
+
+let usePassword = false;
+$("lswap").onclick = () => {
+  usePassword = !usePassword;
+  $("lcodeL").hidden = usePassword; $("lpassL").hidden = !usePassword;
+  $("lswap").textContent = usePassword ? "Use a code" : "Use password";
+};
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  $("lerr").textContent = "";
+  try {
+    const r = await fetch("api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: $("lname").value, code: usePassword ? "" : $("lcode").value, password: usePassword ? $("lpass").value : "" }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "couldn't sign in");
+    token = d.token;
+    try { localStorage.setItem("retromc-bot-token", token); } catch (e) {}
+    start();
+  } catch (err) { $("lerr").textContent = err.message; }
+};
+$("logout").onclick = () => signOut(true);
+
+// ---------------------------------------------------------------- state
+let S = null, prevS = null, stateAt = 0, prevAt = 0;   // the last two states, to slide entities between them
+let A = null;                                          // the block area around the bot
+let areaAt = 0, areaFor = null, lastBreakSeen = -1;
+let view = { k: 0, zoom: 4, cut: "auto", follow: true, panX: 0, panY: 0 };
+try { Object.assign(view, JSON.parse(localStorage.getItem("retromc-bot-view") || "{}")); view.follow = true; } catch (e) {}
+const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut })); } catch (e) {} };
+
+async function pollState() {
+  try {
+    const s = await api("state");
+    prevS = S; prevAt = stateAt; S = s; stateAt = performance.now();
+    showState();
+    const moved = !areaFor || Math.abs(S.x - areaFor[0]) > 6 || Math.abs(S.z - areaFor[2]) > 6 || Math.abs(S.y - areaFor[1]) > 4;
+    const broke = S.break && S.tick - S.break.ago !== lastBreakSeen;
+    if (broke) { lastBreakSeen = S.tick - S.break.ago; spawnParticles(S.break); }
+    if (moved || broke || performance.now() - areaAt > 4000) pollArea();
+  } catch (e) { if (token) say(e.message, true); }
+}
+
+let areaBusy = false;
+async function pollArea() {
+  if (areaBusy || performance.now() - areaAt < 1600) return;
+  areaBusy = true;
+  try {
+    const a = await api("area");
+    const bin = atob(a.blocks), meta = atob(a.meta);
+    a.ids = new Uint8Array(bin.length); a.meta = new Uint8Array(meta.length);
+    for (let i = 0; i < bin.length; i++) { a.ids[i] = bin.charCodeAt(i); a.meta[i] = meta.charCodeAt(i); }
+    A = a; areaAt = performance.now(); areaFor = [S ? S.x : 0, S ? S.y : 0, S ? S.z : 0];
+    terrainDirty = true;
+  } catch (e) { /* keep the old one */ }
+  areaBusy = false;
+}
+
+// ---------------------------------------------------------------- side panel
+function say(text, bad) { $("msg").textContent = text; $("msg").className = bad ? "bad" : "good"; }
+
+async function order(cmd, args) {
+  try { const r = await api("cmd", { cmd, args: args || [] }); say(r.msg); pollState(); }
+  catch (e) { say(e.message, true); }
+}
+$("spawnBtn").onclick = () => order(S && S.out ? "despawn" : "spawn");
+$("stopBtn").onclick = () => order("stop");
+$("comeBtn").onclick = () => order("come");
+$("homeBtn").onclick = () => order("deposit");
+$("mineBtn").onclick = () => order("mine", [$("mineSel").value.replace(/ /g, "_"), String($("mineCount").value || 64)]);
+
+const DIMS = { 0: "Overworld", "-1": "Nether", 1: "Sky" };
+function showState() {
+  $("botName").textContent = S.name;
+  drawHearts(S.out ? S.hp : 0);
+  const st = $("status");
+  st.textContent = S.status;
+  st.className = S.out ? (S.status === "Dead" ? "bad" : "good") : "dim";
+  $("where").textContent = S.out ? `${Math.floor(S.x)} ${Math.floor(S.y)} ${Math.floor(S.z)} · ${DIMS[S.dim] || "?"}` :
+    (S.death && S.status === "Dead" ? "Its things are where it died (red X)" : "Waiting for orders");
+  $("coords").textContent = S.out ? `${Math.floor(S.x)}, ${Math.floor(S.y)}, ${Math.floor(S.z)}` : "";
+  const t = S.task;
+  $("taskBar").hidden = t.kind !== "mine";
+  if (t.kind === "mine") $("taskFill").style.width = Math.min(100, 100 * t.done / Math.max(1, t.want)) + "%";
+  $("spawnBtn").textContent = S.out ? "Call back" : "Send out";
+  $("spawnBtn").className = S.out ? "" : "go";
+  for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount"]) $(id).disabled = !S.out;
+  $("comeBtn").disabled = !S.out || !S.ownerOnline;
+  $("comeBtn").title = S.ownerOnline ? "" : "You need to be in the game";
+  $("homeBtn").disabled = !S.out || !S.home;
+  $("homeBtn").title = S.home ? "" : "Click a chest on the map (or /bot home in game) first";
+  const sel = $("mineSel");
+  if (sel.options.length !== S.mineable.length) {
+    const keep = sel.value;
+    sel.innerHTML = "";
+    for (const n of S.mineable) sel.add(new Option(n, n));
+    sel.value = keep || "stone";
+  }
+  $("view").classList.toggle("nether", S.dim === -1);
+  showBag(); showStats(); showLog();
+}
+
+function drawHearts(hp) {
+  const c = $("hearts"), g = c.getContext("2d");
+  g.clearRect(0, 0, c.width, c.height);
+  const shape = ["0110110", "1221221", "1222221", "1222221", "0122210", "0012100", "0001000"];
+  for (let i = 0; i < 10; i++) {
+    const fill = hp >= 2 * (i + 1) ? 2 : hp === 2 * i + 1 ? 1 : 0;
+    shape.forEach((row, y) => [...row].forEach((ch, x) => {
+      if (ch === "0") return;
+      let col = ch === "1" ? "#000" : (fill === 2 || (fill === 1 && x < 4)) ? (y < 2 && x > 0 && x < 3 ? "#ff8a8a" : "#e01010") : "#3a2020";
+      g.fillStyle = col; g.fillRect(i * 8 + x, y + 1, 1, 1);
+    }));
+  }
+  c.style.width = (81 * 2) + "px";
+}
+
+// ---- item icons: blocks as little cubes, items as pixel shapes
+const MAT = { wood: [156,122,72], stone: [138,138,138], iron: [216,216,216], gold: [242,214,75], diamond: [95,224,216] };
+const TOOLS = { 268:["sword","wood"],269:["shovel","wood"],270:["pickaxe","wood"],271:["axe","wood"],
+  272:["sword","stone"],273:["shovel","stone"],274:["pickaxe","stone"],275:["axe","stone"],
+  267:["sword","iron"],256:["shovel","iron"],257:["pickaxe","iron"],258:["axe","iron"],
+  276:["sword","diamond"],277:["shovel","diamond"],278:["pickaxe","diamond"],279:["axe","diamond"],
+  283:["sword","gold"],284:["shovel","gold"],285:["pickaxe","gold"],286:["axe","gold"] };
+const SHAPES = {   // 8x8; h = handle (brown), m = material, x = darker material
+  pickaxe: ["0mmmmm00","m00h00m0","000h0000","000h0000","000h0000","000h0000","000h0000","00000000"],
+  shovel:  ["0000mm00","000mmmm0","0000mm00","000h0000","00h00000","0h000000","h0000000","00000000"],
+  axe:     ["000mm000","00mmmh00","00mmh000","000h0000","00h00000","0h000000","h0000000","00000000"],
+  sword:   ["000000mm","00000mxm","0000mxm0","h00mxm00","0hmxm000","00hm0000","0h0h0000","h0000000"] };
+const ITEMS = { 263:[[30,30,30],"lump"], 265:[[220,220,220],"bar"], 266:[[245,210,60],"bar"], 264:[[95,224,216],"gem"],
+  331:[[200,20,20],"dust"], 351:[[40,70,190],"dust"], 318:[[70,70,70],"lump"], 280:[[156,122,72],"stick"],
+  295:[[80,160,40],"dust"], 260:[[220,40,40],"apple"], 319:[[240,150,150],"meat"], 320:[[180,110,70],"meat"],
+  297:[[200,160,80],"bar"], 332:[[240,250,250],"ball"], 337:[[160,165,180],"ball"], 348:[[245,225,140],"dust"],
+  288:[[240,240,240],"lump"], 287:[[230,230,230],"stick"], 289:[[80,80,80],"dust"], 352:[[230,230,220],"stick"] };
+const ITEMSHAPES = { lump: ["00000000","000xx000","00xmmx00","0xmmmmx0","0xmmmmx0","00xmmx00","000xx000","00000000"],
+  bar: ["00000000","00000000","000mmmm0","00mmmmx0","0mmmmxx0","0xxxxx00","00000000","00000000"],
+  gem: ["00000000","000mm000","00mmmx00","0mmmmxx0","00mmxx00","000xx000","00000000","00000000"],
+  dust: ["00000000","0m000m00","000x0000","00m00m00","0m0x0000","000m0x00","0x0000m0","00000000"],
+  stick: ["00000000","000000m0","00000m00","0000m000","000m0000","00m00000","0m000000","00000000"],
+  apple: ["0000h000","000h0000","00mmmm00","0mmmmmm0","0mmmmmx0","0mmmmxx0","00mxxx00","00000000"],
+  meat: ["00000000","00mmm000","0mmmmm00","0mmmmmx0","00mmmxx0","000xx0w0","00000ww0","00000000"],
+  ball: ["00000000","000mm000","00mmmm00","0mmmmmx0","0mmmmxx0","00mxxx00","000xx000","00000000"] };
+const shadeC = (c, f) => [Math.min(255, c[0] * f | 0), Math.min(255, c[1] * f | 0), Math.min(255, c[2] * f | 0)];
+const css = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+
+function blockColour(id, meta) {
+  if (id === 35) return WOOL[meta & 15];
+  if (id === 17) return LOGS[meta % 3] || LOGS[0];
+  if (id === 255) return HIDDEN;
+  return COL[id] || OTHER;
+}
+
+function iconCanvas(id, meta) {
+  const c = document.createElement("canvas"); c.width = c.height = 16;
+  const g = c.getContext("2d");
+  const px = (x, y, col) => { g.fillStyle = css(col); g.fillRect(x, y, 1, 1); };
+  if (id < 256) {             // a little cube: top rhombus, left and right sides
+    const base = blockColour(id, meta), ore = ORE[id];
+    // corners: top (8,0), left (0,4), right (16,4), middle (8,8), bottom (8,16)
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+      const cx = x + 0.5, cy = y + 0.5;
+      let col = null, side = 0;
+      if (Math.abs(cx - 8) / 8 + Math.abs(cy - 4) / 4 <= 1) col = base;
+      else if (cx < 8 && cy >= 4 + cx / 2 && cy <= 12 + cx / 2) { col = shadeC(base, 0.7); side = 1; }
+      else if (cx >= 8 && cy >= 8 - (cx - 8) / 2 && cy <= 16 - (cx - 8) / 2) { col = shadeC(base, 0.86); side = 2; }
+      if (!col) continue;
+      if (id === 2 && side) col = shadeC(cy < (side === 1 ? 7 + cx / 2 : 11 - (cx - 8) / 2) ? COL[2] : COL[3], side === 1 ? .7 : .86);
+      if (ore && ((x * 7 + y * 13) % 11 === 0)) col = ore;
+      const n = 0.92 + ((x * 31 + y * 17 + id) % 7) * 0.025;
+      px(x, y, shadeC(col, n));
+    }
+    return c;
+  }
+  const t = TOOLS[id], it = ITEMS[id];
+  let shape, mat;
+  if (t) { shape = SHAPES[t[0]]; mat = MAT[t[1]]; }
+  else if (it) { shape = ITEMSHAPES[it[1]]; mat = it[0]; if (id === 351 && meta !== 4) mat = [180, 180, 180]; }
+  else { shape = ["mmmmmmmm","m000000m","m00mm00m","m0000m0m","m000m00m","m000000m","m000m00m","mmmmmmmm"]; mat = [170,170,170]; }
+  shape.forEach((row, y) => [...row].forEach((ch, x) => {
+    const col = ch === "m" ? mat : ch === "x" ? shadeC(mat, .65) : ch === "h" ? [104,78,44] : ch === "w" ? [240,240,230] : null;
+    if (col) { g.fillStyle = css(col); g.fillRect(x * 2, y * 2, 2, 2); }
+  }));
+  return c;
+}
+
+const iconCache = new Map();
+function icon(id, meta) {
+  const k = id + ":" + meta;
+  if (!iconCache.has(k)) iconCache.set(k, iconCanvas(id, meta));
+  const src = iconCache.get(k), c = document.createElement("canvas");
+  c.width = c.height = 16; c.getContext("2d").drawImage(src, 0, 0);
+  return c;
+}
+
+let bagKey = "";
+function showBag() {
+  const key = JSON.stringify([S.items, S.held]);
+  if (key === bagKey) return;
+  bagKey = key;
+  const bag = $("bag"); bag.innerHTML = "";
+  const bySlot = new Map(S.items.map(it => [it.slot, it]));
+  const slot = i => {
+    const d = document.createElement("div"); d.className = "slot";
+    const it = bySlot.get(i);
+    if (i === S.held && S.out) d.classList.add("held");
+    if (it) {
+      d.appendChild(icon(it.id, it.meta));
+      d.title = it.name + (it.maxDur ? ` (${it.maxDur - it.meta}/${it.maxDur})` : "");
+      if (it.count > 1) { const b = document.createElement("b"); b.textContent = it.count; d.appendChild(b); }
+      if (it.maxDur && it.meta > 0) {
+        const left = 1 - it.meta / it.maxDur, dur = document.createElement("div"); dur.className = "dur";
+        dur.innerHTML = `<i style="width:${left * 100}%;background:hsl(${left * 120},90%,50%)"></i>`; d.appendChild(dur);
+      }
+    }
+    bag.appendChild(d);
+  };
+  for (let i = 9; i <= 35; i++) slot(i);
+  const gap = document.createElement("div"); gap.className = "hotgap"; bag.appendChild(gap);
+  for (let i = 36; i <= 44; i++) slot(i);
+}
+
+function showStats() {
+  const st = S.stats, total = o => Object.values(o || {}).reduce((a, b) => a + b, 0);
+  const hours = st.workTicks / 20 / 3600;
+  const tiles = [["Blocks mined", total(st.mined)], ["Put in chest", total(st.deposited)], ["Walked", Math.round(st.walked) + " m"],
+    ["Time worked", hours >= 1 ? hours.toFixed(1) + " h" : Math.round(hours * 60) + " min"],
+    ["Monsters beaten", st.kills], ["Deaths", st.deaths]];
+  $("tiles").innerHTML = tiles.map(([k, v]) => `<div class="tile well"><span class="dim">${k}</span><b>${v}</b></div>`).join("");
+  const mined = $("mined"); mined.innerHTML = "";
+  const names = Object.entries(st.mined || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const ids = {}; for (const it of S.items) ids[it.name] = it.id;
+  const NAMEID = { stone: 1, grass: 2, dirt: 3, cobblestone: 4, sand: 12, gravel: 13, "gold ore": 14, "iron ore": 15, "coal ore": 16,
+    log: 17, leaves: 18, "lapis lazuli ore": 21, sandstone: 24, "diamond ore": 56, "redstone ore": 73, clay: 82, netherrack: 87,
+    "soul sand": 88, glowstone: 89, "snow block": 80 };
+  for (const [name, n] of names) {
+    const row = document.createElement("div"); row.className = "minedRow";
+    row.appendChild(icon(NAMEID[name] || 1, 0));
+    const s = document.createElement("span"); s.textContent = name; row.appendChild(s);
+    const b = document.createElement("span"); b.className = "dim"; b.style.flex = "0"; b.textContent = "x" + n; row.appendChild(b);
+    mined.appendChild(row);
+  }
+}
+
+function ago(t) {
+  const s = Math.max(0, Date.now() / 1000 - t);
+  return s < 60 ? "now" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86400) + "d";
+}
+let logKey = "";
+function showLog() {
+  const key = (S.log || []).map(e => e.time + e.msg).join("|") + Math.floor(Date.now() / 30000);
+  if (key === logKey) return;
+  logKey = key;
+  $("log").innerHTML = "";
+  for (const e of S.log || []) {
+    const li = document.createElement("li");
+    const t = document.createElement("span"); t.className = "dim"; t.textContent = ago(e.time);
+    const m = document.createElement("span"); m.textContent = e.msg;
+    if (/Found|Done|Put away|Defeated/.test(e.msg)) m.className = "good";
+    if (/Died|hurt|Couldn't|full|gone|No /.test(e.msg)) m.className = "bad";
+    li.append(t, m); $("log").appendChild(li);
+  }
+}
+
+// ---------------------------------------------------------------- the isometric map
+// One block is a 4 px wide cube (beta-map): 2 px of top, a 4 px top row, then two rows of sides (left side 70 %,
+// right side 86 % bright). Moving one block along u goes 2 px right and 1 px down, along v 2 px left and 1 px down,
+// up one block goes 2 px up. Blocks are drawn back to front (u + v grows towards you), bottom to top. Every pixel
+// keeps the "depth" of the block that drew it, so the bot and mobs can be hidden behind walls in front of them.
+const cv = $("cv"), g = cv.getContext("2d");
+let T = null;            // the drawn terrain: { img, key, pick, W, H, offX, offY, cut }
+let terrainDirty = true;
+
+function turn(x, z, n) {           // area x, z -> view u, v
+  switch (view.k & 3) { case 0: return [x, z]; case 1: return [n - 1 - z, x]; case 2: return [n - 1 - x, n - 1 - z]; default: return [z, n - 1 - x]; }
+}
+function unturn(u, v, n) {
+  switch (view.k & 3) { case 0: return [u, v]; case 1: return [v, n - 1 - u]; case 2: return [n - 1 - u, n - 1 - v]; default: return [n - 1 - v, u]; }
+}
+function hash(a, b, c, d) { let h = (a * 374761393 + b * 668265263 + c * 2147483647 + d * 1274126177) | 0; h = (h ^ (h >>> 13)) * 1103515245; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
+
+function cutLevel() {               // the highest y (area-relative) drawn
+  if (!A || !S) return 1e9;
+  const by = Math.floor(S.y + 0.01) - A.y0;
+  if (view.cut === "off") return A.sy - 1;
+  if (view.cut === "on") return by + 1;
+  // auto: cut when something covers the bot within 8 blocks over its head
+  const bx = Math.floor(S.x) - A.x0, bz = Math.floor(S.z) - A.z0;
+  if (bx < 0 || bz < 0 || bx >= A.sx || bz >= A.sz) return A.sy - 1;
+  for (let y = by + 2; y < Math.min(A.sy, by + 10); y++) {
+    const id = A.ids[(y * A.sz + bz) * A.sx + bx];
+    if (!CLEAR[id]) return by + 1;
+  }
+  return A.sy - 1;
+}
+
+function renderTerrain() {
+  terrainDirty = false;
+  if (!A) return;
+  const N = A.sx, SY = A.sy;
+  const W = 4 * N + 4, H = 2 * N + 2 * SY + 4, offX = 2 * (N - 1), offY = 2 * (SY - 1);
+  const img = new ImageData(W, H), key = new Int32Array(W * H).fill(-1), pick = new Int32Array(W * H).fill(-1);
+  const d = img.data;
+  const cut = Math.min(SY - 1, cutLevel());
+  const at = (x, y, z) => A.ids[(y * A.sz + z) * A.sx + x];
+  const clearT = (u, v, y) => {
+    if (u < 0 || v < 0 || u >= N || v >= N || y > cut) return true;
+    if (y < 0) return false;
+    const [x, z] = unturn(u, v, N);
+    return CLEAR[at(x, y, z)] === 1;
+  };
+  const put = (q, c, k, p, a) => {
+    if (a === undefined || d[q * 4 + 3] === 0) { d[q*4] = c[0]; d[q*4+1] = c[1]; d[q*4+2] = c[2]; d[q*4+3] = 255; }
+    else { d[q*4] = d[q*4] * (1 - a) + c[0] * a; d[q*4+1] = d[q*4+1] * (1 - a) + c[1] * a; d[q*4+2] = d[q*4+2] * (1 - a) + c[2] * a; }
+    key[q] = k; if (p !== undefined) pick[q] = p;
+  };
+  // pixel offsets of one cube: [dx, dy, face] face 0 top, 1 left side (+v), 2 right side (+u)
+  const CUBE = [[1,0,0],[2,0,0],[0,1,0],[1,1,0],[2,1,0],[3,1,0],[0,2,1],[1,2,1],[2,2,2],[3,2,2],[0,3,1],[1,3,1],[2,3,2],[3,3,2]];
+  for (let dg = 0; dg <= 2 * N - 2; dg++) {
+    for (let u = Math.max(0, dg - N + 1); u <= Math.min(N - 1, dg); u++) {
+      const v = dg - u;
+      const [x, z] = unturn(u, v, N);
+      for (let y = 0; y <= cut; y++) {
+        const id = at(x, y, z);
+        if (id === 0 || id === 254) continue;
+        const px = 2 * (u - v) + offX, py = (u + v) - 2 * y + offY;
+        const k = 2 * ((u + v) * (SY + 2) + y + 1);
+        const idx = (y * A.sz + z) * A.sx + x;
+        const meta = A.meta[idx];
+        if (SMALL.has(id)) { if (y <= cut) smallSprite(id, px, py, k, idx, put, W); continue; }
+        const topOpen = clearT(u, v, y + 1) || y === cut, rOpen = clearT(u + 1, v, y), lOpen = clearT(u, v + 1, y);
+        if (!topOpen && !rOpen && !lOpen) continue;
+        const base = blockColour(id, meta);
+        if (WATER.has(id) || id === 20 || id === 79) {         // see-through: blend over what's behind
+          const a = id === 20 ? 0.35 : WATER.has(id) ? 0.62 : 0.75;
+          const above = clearT(u, v, y + 1) && !(y + 1 <= cut && WATER.has(at(x, y + 1, z)));
+          const wet = (uu, vv) => { if (uu >= N || vv >= N) return false; const [xx, zz] = unturn(uu, vv, N); return WATER.has(at(xx, y, zz)); };
+          for (const [dx, dy, f] of CUBE) {
+            if (f === 0 && !above) continue;
+            if (f === 1 && !(lOpen && !wet(u, v + 1))) continue;
+            if (f === 2 && !(rOpen && !wet(u + 1, v))) continue;
+            put((py + dy) * W + px + dx, f === 0 ? base : shadeC(base, f === 1 ? .7 : .86), k, idx, a);
+          }
+          continue;
+        }
+        const ore = ORE[id];
+        CUBE.forEach(([dx, dy, f], i) => {
+          let c = id === 255 && y === cut && f === 0 ? [70, 64, 78] : base;
+          if (id === 2 && f !== 0) c = dy === 2 ? [96, 128, 60] : COL[3];
+          if (id === 17 && f === 0) c = [168, 136, 86];
+          if (ore && hash(x, y, z, i) < 0.3) c = ore;
+          if (id === 18 && hash(x, y, z, i) < 0.25) c = [36, 78, 24];
+          let s = f === 0 ? 1 : f === 1 ? 0.7 : 0.86;
+          s *= id === 255 ? 0.94 + hash(x + A.x0, y + A.y0, z + A.z0, i) * 0.12 : 0.9 + hash(x + A.x0, y, z + A.z0, i) * 0.2;
+          if (LAVA.has(id)) s *= 0.85 + 0.3 * hash(x, y, z, i);
+          put((py + dy) * W + px + dx, shadeC(c, s), k, idx);
+        });
+      }
+    }
+  }
+  T = { img, key, pick, W, H, offX, offY, cut, N, SY };
+  cv.width = W; cv.height = H;
+  frame = new ImageData(W, H);
+}
+
+function smallSprite(id, px, py, k, idx, put, W) {
+  const P = (x, y, c) => put((py + y) * W + px + x, c, k, idx);
+  if (id === 50 || id === 75 || id === 76) { P(1, 1, id === 50 ? [255, 214, 80] : [200, 40, 30]); P(1, 2, [100, 75, 45]); }
+  else if (id === 37 || id === 38) P(1, 2, id === 37 ? [255, 226, 40] : [214, 34, 34]);
+  else if (id === 31 || id === 6) { P(0, 2, [70, 130, 40]); P(2, 2, [80, 150, 50]); P(1, 3, [60, 120, 36]); }
+  else if (id === 39 || id === 40) P(1, 2, id === 39 ? [150, 110, 80] : [200, 40, 40]);
+  else if (id === 78) { P(1, 2, [240, 250, 250]); P(2, 2, [240, 250, 250]); for (let x = 0; x < 4; x++) P(x, 3, [230, 240, 240]); }
+  else if (id === 66 || id === 27 || id === 28) { const c = id === 27 ? [170, 140, 60] : [118, 98, 78]; P(1, 2, c); P(2, 2, c); for (let x = 0; x < 4; x++) P(x, 3, c); }
+  else if (id === 83) { P(1, 0, [140, 190, 90]); P(1, 1, [140, 190, 90]); P(2, 1, [120, 170, 70]); P(1, 2, [140, 190, 90]); }
+  else if (id === 59) { P(0, 2, [150, 170, 50]); P(2, 2, [170, 190, 60]); }
+  else if (id === 63 || id === 68) { P(1, 1, [180, 144, 90]); P(2, 1, [180, 144, 90]); P(1, 2, [150, 120, 75]); }
+  else if (id === 65) { P(1, 1, [160, 125, 75]); P(1, 3, [160, 125, 75]); }
+}
+
+// ---- sprites: the bot, players, mobs and items, 1 px = 1 map pixel
+const SPR = {
+  bot:    { w: 3, rows: ["yyy", "sfs", "ccc", "ccc", "ppp", "p p"], c: { y: [242, 201, 76], s: [198, 156, 123], f: [44, 44, 110], c: [42, 159, 176], p: [58, 58, 160] } },
+  other:  { w: 3, rows: ["yyy", "sfs", "ccc", "ccc", "ppp", "p p"], c: { y: [242, 201, 76], s: [198, 156, 123], f: [44, 44, 110], c: [224, 128, 48], p: [58, 58, 160] } },
+  player: { w: 3, rows: ["hhh", "sfs", "ccc", "ccc", "ppp", "p p"], c: { h: [74, 47, 27], s: [198, 156, 123], f: [44, 44, 110], c: [42, 159, 176], p: [58, 58, 160] } },
+  zombie: { w: 3, rows: ["ggg", "gkg", "ccc", "ccc", "ppp", "p p"], c: { g: [76, 138, 60], k: [20, 40, 20], c: [42, 140, 150], p: [58, 58, 140] } },
+  skeleton: { w: 3, rows: ["www", "wkw", " w ", "www", " w ", "w w"], c: { w: [200, 200, 200], k: [40, 40, 40] } },
+  creeper: { w: 3, rows: ["ggg", "kgk", "gkg", "ggg", "ggg", "g g"], c: { g: [77, 186, 60], k: [20, 30, 20] } },
+  spider: { w: 5, rows: ["k r r", "kkkkk", "k k k"], c: { k: [43, 38, 33], r: [220, 30, 30] } },
+  pig:    { w: 4, rows: ["pppn", "pppp", "p  p"], c: { p: [240, 160, 160], n: [200, 110, 110] } },
+  sheep:  { w: 4, rows: ["wwwg", "wwww", "g  g"], c: { w: [232, 232, 232], g: [120, 120, 120] } },
+  mob:    { w: 3, rows: ["mmm", "mmm", "m m"], c: { m: [150, 80, 200] } },
+};
+
+let frame = null, particles = [];
+function spawnParticles(br) {
+  const c = blockColour(br.block, 0);
+  for (let i = 0; i < 10; i++) particles.push({ x: br.x + 0.5, y: br.y + 0.5, z: br.z + 0.5, vx: (Math.random() - .5) * 3,
+    vy: Math.random() * 3 + 1, vz: (Math.random() - .5) * 3, life: 0.7 + Math.random() * 0.3, c: shadeC(c, 0.8 + Math.random() * 0.4) });
+}
+
+function toScreen(wx, wy, wz) {     // a world point -> map pixel (x, y), and its view cell
+  const N = T.N;
+  const lx = wx - A.x0, lz = wz - A.z0, ly = wy - A.y0;
+  let u, v;
+  switch (view.k & 3) { case 0: u = lx; v = lz; break; case 1: u = N - lz; v = lx; break; case 2: u = N - lx; v = N - lz; break; default: u = lz; v = N - lx; }
+  return { x: 2 * (u - v) + T.offX + 2, y: (u + v) - 2 * ly + T.offY + 2, u, v, ly };
+}
+function depthOf(s) { return 2 * ((Math.floor(s.u) + Math.floor(s.v)) * (T.SY + 2) + Math.floor(s.ly + 0.01) + 2) + 1; }
+
+// slide an entity from where it was in the previous state to where it is now
+function lerpEntity(id, kind, cur) {
+  if (!prevS || !prevS.entities) return cur;
+  const f = Math.min(1, (performance.now() - stateAt) / Math.max(200, stateAt - prevAt));
+  const old = kind === "me" ? (prevS.out ? prevS : null) : prevS.entities.find(e => e.id === id);
+  if (!old) return cur;
+  const d = Math.abs(old.x - cur.x) + Math.abs(old.z - cur.z) + Math.abs(old.y - cur.y);
+  if (d > 6) return cur;
+  return { x: old.x + (cur.x - old.x) * f, y: old.y + (cur.y - old.y) * f, z: old.z + (cur.z - old.z) * f };
+}
+
+let lastFrame = performance.now(), animT = 0;
+function draw(now) {
+  requestAnimationFrame(draw);
+  if (now - lastFrame < 66) return;            // about 15 frames a second: pixel art doesn't need more
+  const dt = (now - lastFrame) / 1000; lastFrame = now; animT += dt;
+  if (terrainDirty) renderTerrain();
+  if (!T || !S) return;
+  const { W, H, key } = T;
+  frame.data.set(T.img.data);
+  const fd = frame.data;
+  const ghost = [];
+  const plot = (x, y, c, k, always) => {
+    x = Math.round(x); y = Math.round(y);
+    if (x < 0 || y < 0 || x >= W || y >= H) return;
+    const q = y * W + x;
+    if (!always && key[q] > k) { ghost.push([q, c]); return; }
+    fd[q*4] = c[0]; fd[q*4+1] = c[1]; fd[q*4+2] = c[2]; fd[q*4+3] = 255;
+  };
+  const sprite = (name, pos, opts = {}) => {
+    const s = toScreen(pos.x, pos.y, pos.z), k = depthOf(s), sp = SPR[name] || SPR.mob;
+    const rows = sp.rows.slice();
+    if (opts.walk && Math.floor(animT * 6) % 2) rows[rows.length - 1] = rows[rows.length - 1].split("").reverse().join("");
+    const top = s.y - rows.length - (opts.bob ? Math.round(Math.sin(animT * 3)) : 0);
+    rows.forEach((row, ry) => [...row].forEach((ch, rx) => {
+      if (ch === " " || !sp.c[ch]) return;
+      const c = sp.c[ch];
+      plot(s.x - Math.floor(sp.w / 2) + rx, top + ry, c, k, false);
+    }));
+    return { s, k, top };
+  };
+
+  // the path ahead: yellow dots on the ground
+  if (S.out) for (const [i, p] of (S.path || []).entries()) {
+    if (i % 2) continue;
+    const s = toScreen(p.x + 0.5, p.y, p.z + 0.5);
+    plot(s.x, s.y - 1, [255, 230, 90], depthOf(s), false);
+  }
+  // the block being dug: cracks spread over it
+  if (S.out && S.dig) {
+    const s = toScreen(S.dig.x + 0.5, S.dig.y + 1, S.dig.z + 0.5);
+    const k = 2 * ((Math.floor(s.u) + Math.floor(s.v)) * (T.SY + 2) + (S.dig.y - A.y0) + 1);
+    const order = [5, 8, 2, 11, 6, 13, 1, 9, 4, 12, 7, 0, 10, 3];
+    const CUBE = [[1,0],[2,0],[0,1],[1,1],[2,1],[3,1],[0,2],[1,2],[2,2],[3,2],[0,3],[1,3],[2,3],[3,3]];
+    const n = Math.round(S.dig.progress * order.length);
+    const bx = Math.round(s.x) - 2, by = Math.round(s.y) - 1;
+    for (let i = 0; i < n; i++) { const [dx, dy] = CUBE[order[i]]; plot(bx + dx, by + dy, [30, 26, 24], k + 1, true); }
+  }
+  // others
+  for (const e of S.entities || []) {
+    const p = lerpEntity(e.id, "e", e);
+    if (e.kind === "item") {
+      const s = toScreen(p.x, p.y + 0.25, p.z);
+      plot(s.x, s.y - 1 - (Math.floor(animT * 2 + e.id) % 2), e.item < 256 ? blockColour(e.item, 0) : ((ITEMS[e.item] || [[200, 200, 200]])[0]), depthOf(s), false);
+      continue;
+    }
+    const name = e.kind === "mob" ? (SPR[e.name] ? e.name : "mob") : e.kind === "bot" ? "other" : "player";
+    sprite(name, p, { walk: true });
+  }
+  // the bot itself, with a swinging pickaxe when it digs
+  let me = null;
+  if (S.out && S.hp > 0) {
+    const p = lerpEntity(0, "me", S);
+    const ghostFrom = ghost.length;
+    me = sprite("bot", p, { walk: S.anim === "walk", bob: S.anim === "think" });
+    for (let i = ghostFrom; i < ghost.length; i++) ghost[i].push("me");
+    if (S.anim === "mine" || S.anim === "fight") {
+      const up = Math.floor(animT * 8) % 2 === 0;
+      const t = S.dig ? toScreen(S.dig.x + 0.5, S.dig.y + 0.5, S.dig.z + 0.5) : { x: me.s.x + 3 };
+      const side = t.x >= me.s.x ? 1 : -1;
+      plot(me.s.x + side * 2, me.top + 3, [198, 156, 123], me.k, false);             // the arm
+      plot(me.s.x + side * 3, me.top + (up ? 1 : 3), [138, 138, 138], me.k, false);  // the pick head
+      plot(me.s.x + side * 3, me.top + 2, [104, 78, 44], me.k, false);
+    }
+  }
+  // the bot seen through walls: a faint outline, so you never lose it
+  for (const gh of ghost) {
+    if (gh[2] !== "me") continue;
+    const q = gh[0], c = gh[1];
+    fd[q*4] = fd[q*4] * .55 + c[0] * .45; fd[q*4+1] = fd[q*4+1] * .55 + c[1] * .45; fd[q*4+2] = fd[q*4+2] * .55 + c[2] * .45;
+  }
+  // bits of the broken block flying off
+  particles = particles.filter(pt => (pt.life -= dt) > 0);
+  for (const pt of particles) {
+    pt.vy -= 9 * dt; pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.z += pt.vz * dt;
+    const s = toScreen(pt.x, pt.y, pt.z); plot(s.x, s.y, pt.c, 0, true);
+  }
+  // home and where it died
+  const marker = (wx, wy, wz, rows, cols) => {
+    const s = toScreen(wx + 0.5, wy + 1, wz + 0.5), b = Math.round(Math.sin(animT * 3));
+    rows.forEach((row, ry) => [...row].forEach((ch, rx) => { if (ch !== " ") plot(s.x - 1 + rx, s.y - 7 + ry + b, cols[ch], 0, true); }));
+  };
+  if (S.home && S.dim === A.dim) marker(S.home.x, S.home.y, S.home.z, ["kkk", "kgk", "kkk", " k "], { k: [40, 30, 10], g: [242, 201, 76] });
+  if (S.death && S.death.dim === A.dim) marker(Math.floor(S.death.x), Math.floor(S.death.y) - 1, Math.floor(S.death.z), ["r r", " r ", "r r"], { r: [230, 30, 30] });
+
+  g.putImageData(frame, 0, 0);
+  place(me);
+}
+
+// ---- camera: the canvas is scaled by whole numbers and slid so the bot stays in the middle
+const viewEl = $("view"), tagsEl = $("tags");
+let camX = null, camY = null;
+function place(me) {
+  const z = view.zoom, vw = viewEl.clientWidth, vh = viewEl.clientHeight;
+  cv.style.width = T.W * z + "px"; cv.style.height = T.H * z + "px";
+  let wantX = camX, wantY = camY;
+  if (view.follow && me) { wantX = me.s.x; wantY = me.s.y - 4; }
+  if (wantX === null) { wantX = T.W / 2; wantY = T.H / 2; }
+  camX = camX === null || !view.follow ? wantX : camX + (wantX - camX) * 0.25;
+  camY = camY === null || !view.follow ? wantY : camY + (wantY - camY) * 0.25;
+  const tx = Math.round(vw / 2 - camX * z + view.panX), ty = Math.round(vh / 2 - camY * z + view.panY);
+  cv.style.transform = `translate(${tx}px, ${ty}px)`;
+  // name tags
+  const tags = [];
+  if (me) tags.push([S.name, me.s.x, me.top - 1, true]);
+  for (const e of S.entities || []) if (e.kind === "player" || e.kind === "bot") {
+    const p = lerpEntity(e.id, "e", e), s = toScreen(p.x, p.y, p.z);
+    tags.push([e.name, s.x, s.y - 7, false]);
+  }
+  while (tagsEl.children.length < tags.length) { const d = document.createElement("div"); d.className = "tag"; tagsEl.appendChild(d); }
+  while (tagsEl.children.length > tags.length) tagsEl.lastChild.remove();
+  tags.forEach(([name, x, y, mine], i) => {
+    const d = tagsEl.children[i];
+    if (d.textContent !== name) d.textContent = name;
+    d.classList.toggle("me", mine);
+    d.style.left = (tx + x * z) + "px"; d.style.top = (ty + y * z) + "px";
+  });
+  const bub = $("bubble");
+  if (S.out && S.status) { bub.hidden = false; if (bub.textContent !== S.status) bub.textContent = S.status; }
+  else bub.hidden = true;
+  lastTx = tx; lastTy = ty;
+}
+let lastTx = 0, lastTy = 0;
+
+// dragging moves the map (and stops following the bot); a click without a drag opens the block menu
+let drag = null;
+viewEl.addEventListener("pointerdown", e => {
+  if (e.target.closest("#menu")) return;
+  drag = { x: e.clientX, y: e.clientY, px: view.panX, py: view.panY, moved: false };
+  viewEl.setPointerCapture(e.pointerId);
+});
+viewEl.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 4) { drag.moved = true; viewEl.classList.add("dragging"); }
+  if (drag.moved) { view.panX = drag.px + dx; view.panY = drag.py + dy; }
+});
+viewEl.addEventListener("pointerup", e => {
+  viewEl.classList.remove("dragging");
+  const d = drag; drag = null;
+  if (!d || d.moved) { if (d && d.moved) { view.follow = false; $("followBtn").setAttribute("aria-pressed", "false"); } return; }
+  clickMap(e);
+});
+$("followBtn").onclick = () => { view.follow = true; view.panX = view.panY = 0; $("followBtn").setAttribute("aria-pressed", "true"); };
+$("zoomIn").onclick = () => { view.zoom = Math.min(10, view.zoom + 1); saveView(); };
+$("zoomOut").onclick = () => { view.zoom = Math.max(1, view.zoom - 1); saveView(); };
+$("rotL").onclick = () => { view.k = (view.k + 3) & 3; terrainDirty = true; saveView(); };
+$("rotR").onclick = () => { view.k = (view.k + 1) & 3; terrainDirty = true; saveView(); };
+const CUTS = ["auto", "on", "off"];
+const showCut = () => $("cutBtn").textContent = "Cut: " + view.cut;
+$("cutBtn").onclick = () => { view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };
+viewEl.addEventListener("wheel", e => { e.preventDefault(); view.zoom = Math.max(1, Math.min(10, view.zoom + (e.deltaY < 0 ? 1 : -1))); saveView(); }, { passive: false });
+
+const BLOCKNAMES = { 1: "stone", 2: "grass", 3: "dirt", 4: "cobblestone", 12: "sand", 13: "gravel", 14: "gold ore", 15: "iron ore",
+  16: "coal ore", 17: "log", 18: "leaves", 21: "lapis lazuli ore", 24: "sandstone", 54: "chest", 56: "diamond ore", 73: "redstone ore",
+  74: "redstone ore", 80: "snow block", 82: "clay", 87: "netherrack", 88: "soul sand", 89: "glowstone", 255: "unexplored rock" };
+function clickMap(e) {
+  const menu = $("menu");
+  menu.hidden = true;
+  if (!T || !S || !S.out) return;
+  const r = viewEl.getBoundingClientRect();
+  const mx = Math.floor((e.clientX - r.left - lastTx) / view.zoom), my = Math.floor((e.clientY - r.top - lastTy) / view.zoom);
+  if (mx < 0 || my < 0 || mx >= T.W || my >= T.H) return;
+  const idx = T.pick[my * T.W + mx];
+  if (idx < 0) return;
+  const x = idx % A.sx, z = Math.floor(idx / A.sx) % A.sz, y = Math.floor(idx / (A.sx * A.sz));
+  const id = A.ids[idx], wx = x + A.x0, wy = y + A.y0, wz = z + A.z0;
+  const name = BLOCKNAMES[id] || (CLEAR[id] ? "ground" : "block");
+  menu.innerHTML = "";
+  const p = document.createElement("p"); p.className = "dim"; p.textContent = `${name} at ${wx} ${wy} ${wz}`; menu.appendChild(p);
+  const add = (label, fn, cls) => { const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { menu.hidden = true; fn(); }; menu.appendChild(b); };
+  add("Walk here", () => order("goto", [String(wx), String(CLEAR[id] ? wy : wy + 1), String(wz)]));
+  const mineable = S.mineable.includes(BLOCKNAMES[id]);
+  if (mineable) add(`Mine ${BLOCKNAMES[id]} x16`, () => order("mine", [BLOCKNAMES[id].replace(/ /g, "_"), "16"]), "go");
+  if (id === 54) add("Make this home", () => order("sethome", [String(wx), String(wy), String(wz)]), "go");
+  add("Close", () => {});
+  menu.hidden = false;
+  const left = Math.min(e.clientX - r.left + 8, r.width - menu.offsetWidth - 4), top = Math.min(e.clientY - r.top + 8, r.height - menu.offsetHeight - 4);
+  menu.style.left = Math.max(4, left) + "px"; menu.style.top = Math.max(4, top) + "px";
+}
+
+// ---------------------------------------------------------------- go
+let timers = [];
+function start() {
+  $("login").hidden = true; $("app").hidden = false;
+  showCut();
+  timers.forEach(clearInterval);
+  pollState();
+  timers = [setInterval(pollState, 1000)];
+}
+requestAnimationFrame(draw);
+if (token) start(); else { $("login").hidden = false; }
+</script>
+</body>
+</html>
