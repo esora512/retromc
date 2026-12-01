@@ -139,6 +139,8 @@ func handleBotCommand(w *level.World, pl *player.Player, args []string) bool {
 // BotCommand runs one order, from chat or the web page. ip: where it came from (for the one-bot-per-address rule).
 func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (string, error) {
 	switch cmd {
+	case "say": // chat works whether the bot is out or not
+		return Bots.Say(w, b, strings.Join(args, " "), ip)
 	case "spawn":
 		if err := Bots.Spawn(w, b, ip); err != nil {
 			return "", err
@@ -405,6 +407,8 @@ type BotView struct {
 	HomeTrusted bool          `json:"homeTrusted"`
 	HomeItems   []BotItemView `json:"homeItems"` // the home chest, when its chunk is loaded (nil otherwise)
 	HomeSize    int           `json:"homeSize,omitempty"`
+	Chat        []ChatLine    `json:"chat"`
+	Online      []string      `json:"online"`
 	Skin        []string      `json:"skin,omitempty"`
 	Entities    []BotEntity   `json:"entities"`
 }
@@ -434,6 +438,7 @@ func (b *Bot) View(w *level.World) BotView {
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
 	v.Skin = SkinColors(b.Owner)
 	v.Manual, v.HomeTrusted = b.Manual, b.HomeTrusted
+	v.Chat, v.Online = append([]ChatLine{}, Bots.chat...), online(w)
 	if chest := b.homeChest(w); chest != nil {
 		v.HomeSize, v.HomeItems = len(chest.Items), []BotItemView{}
 		for i, it := range chest.Items {

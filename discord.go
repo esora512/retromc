@@ -361,6 +361,7 @@ func (b *discordBridge) onMessage(s *discordgo.Session, m *discordgo.MessageCrea
 	}
 
 	b.world.Enqueue(func() {
+		b.world.HearChat(name+" (Discord)", text, false)
 		for i, line := range lines {
 			if i == 0 {
 				line = prefix + line

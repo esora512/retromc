@@ -93,6 +93,7 @@ func main() {
 	world.SetNewEntityMetadataPacket(packets.NewEntityMetadataPacket)
 
 	world.PrepareNetherSpawn()
+	world.AddChatListener(packethandler.Bots.HearChat) // the bot page shows the chat
 
 	entityTracker := entities.NewEntityTracker()
 	server := Server{World: world, Tracker: entityTracker}

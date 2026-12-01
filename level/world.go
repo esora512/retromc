@@ -170,7 +170,8 @@ type World struct {
 
 	triggerManualBackup func()
 
-	chatRelay func(name, msg string, event bool, online int)
+	chatRelay     func(name, msg string, event bool, online int)
+	chatListeners []func(name, msg string, event bool)
 
 	closeContainer func(w *World, pl *player.Player)
 
@@ -184,20 +185,35 @@ func (w *World) SetChatRelay(f func(name, msg string, event bool, online int)) {
 }
 
 func (w *World) RelayChat(name, msg string) {
+	w.HearChat(name, msg, false)
 	if w.chatRelay != nil {
 		w.chatRelay(name, msg, false, -1)
 	}
 }
 
 func (w *World) RelayEvent(name, msg string) {
+	w.HearChat(name, msg, true)
 	if w.chatRelay != nil {
 		w.chatRelay(name, msg, true, -1)
 	}
 }
 
 func (w *World) RelayPresence(name, msg string, online int) {
+	w.HearChat(name, msg, true)
 	if w.chatRelay != nil {
 		w.chatRelay(name, msg, true, online)
+	}
+}
+
+// AddChatListener: f hears everything said in game (and joins, leaves, deaths), on the game loop
+func (w *World) AddChatListener(f func(name, msg string, event bool)) {
+	w.chatListeners = append(w.chatListeners, f)
+}
+
+// HearChat tells the chat listeners (only them: use it for chat that came from the relay itself, e.g. Discord)
+func (w *World) HearChat(name, msg string, event bool) {
+	for _, f := range w.chatListeners {
+		f(name, msg, event)
 	}
 }
 

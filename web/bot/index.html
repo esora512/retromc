@@ -135,6 +135,16 @@
   .minedRow { display: flex; align-items: center; gap: calc(4 * var(--u)); }
   .minedRow canvas { width: calc(10 * var(--u)); height: calc(10 * var(--u)); image-rendering: pixelated; }
   .minedRow span { flex: 1; }
+  #chatLog { list-style: none; margin: 0 0 calc(3 * var(--u)); padding: calc(3 * var(--u)); display: grid; gap: calc(2 * var(--u));
+             height: calc(110 * var(--u)); overflow-y: auto; align-content: start; background: #1d1b1b; border-color: #000 #555 #555 #000; }
+  #chatLog li { overflow-wrap: anywhere; }
+  #chatLog .who { color: #f2c94c; }
+  #chatLog .web .who { color: #7fd3ff; }
+  #chatLog .ev { color: #e8d26a; }
+  #chatLog .me { background: rgba(242, 201, 76, .18); }
+  #chatLog .t { color: #8a8080; text-shadow: none; margin-right: calc(3 * var(--u)); }
+  #chatForm input { flex: 3 1 0; }
+  #online { text-align: right; }
   #log { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2 * var(--u)); max-height: calc(130 * var(--u)); overflow: auto; }
   #log li { display: grid; grid-template-columns: calc(34 * var(--u)) 1fr; gap: calc(3 * var(--u)); }
 </style>
@@ -179,6 +189,16 @@
       <p id="status" class="dim">...</p>
       <div class="bar" id="taskBar" hidden><i id="taskFill" style="width:0"></i></div>
       <p id="where" class="dim"></p>
+    </section>
+
+    <section class="panel" id="chatPanel">
+      <div class="bagHead"><h2>Chat</h2><span class="dim" id="online"></span></div>
+      <ul id="chatLog" class="well"></ul>
+      <form id="chatForm" class="row">
+        <input id="chatIn" maxlength="100" autocomplete="off" placeholder="Say something in game" aria-label="Chat message">
+        <button class="go" type="submit">Send</button>
+      </form>
+      <p id="chatErr" class="bad"></p>
     </section>
 
     <section class="panel" id="orders">
@@ -427,7 +447,7 @@ function showState() {
     sel.value = list.some(n => n.name === keep) ? keep : list.length ? list[0].name : "";
   }
   $("view").classList.toggle("nether", S.dim === -1);
-  showBag(); showChest(); showStats(); showLog();
+  showChat(); showBag(); showChest(); showStats(); showLog();
 }
 
 function drawHearts(hp) {
@@ -558,6 +578,49 @@ function slotDiv(it, onclick) {
   if (onclick) d.onclick = onclick;
   return d;
 }
+// ---- chat: what's said in game (and joins, leaves, deaths, Discord); you can answer from here
+let chatSeen = 0, unread = 0;
+const baseTitle = document.title;
+function showChat() {
+  const on = S.online || [];
+  $("online").textContent = on.length ? `${on.length} in game` : "nobody in game";
+  $("online").title = on.join(", ");
+  const lines = S.chat || [];
+  const fresh = lines.filter(l => l.id > chatSeen);
+  if (!fresh.length) return;
+  const log = $("chatLog"), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+  const me = (S.owner || "").toLowerCase();
+  for (const l of fresh) {
+    const li = document.createElement("li");
+    const t = document.createElement("span"); t.className = "t";
+    t.textContent = new Date(l.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    li.appendChild(t);
+    if (l.event) { const m = document.createElement("span"); m.className = "ev"; m.textContent = l.msg; li.appendChild(m); }
+    else {
+      const who = document.createElement("span"); who.className = "who"; who.textContent = `<${l.name}> `;
+      const m = document.createElement("span"); m.textContent = l.msg;
+      li.append(who, m);
+      if (l.name.endsWith(" (web)")) li.classList.add("web");
+      if (me && l.msg.toLowerCase().includes(me) && !l.name.toLowerCase().startsWith(me)) li.classList.add("me");   // someone mentions you
+    }
+    log.appendChild(li);
+    if (chatSeen && document.hidden && !l.name.toLowerCase().startsWith(me)) unread++;
+  }
+  while (log.children.length > 80) log.firstChild.remove();
+  if (atBottom || !chatSeen) log.scrollTop = log.scrollHeight;
+  chatSeen = fresh[fresh.length - 1].id;
+  document.title = unread ? `(${unread}) ${baseTitle}` : baseTitle;
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { unread = 0; document.title = baseTitle; } });
+$("chatForm").onsubmit = async e => {
+  e.preventDefault();
+  const msg = $("chatIn").value.trim();
+  if (!msg) return;
+  $("chatErr").textContent = "";
+  try { await api("cmd", { cmd: "say", args: [msg] }); $("chatIn").value = ""; pollState(); }
+  catch (err) { $("chatErr").textContent = err.message; }
+};
+
 function showChest() {
   $("homePanel").hidden = !S.home;
   if (!S.home) return;

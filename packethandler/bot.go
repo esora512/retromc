@@ -154,6 +154,8 @@ type botCode struct {
 }
 
 type BotManager struct {
+	chat    []ChatLine // what was said in game lately, for the page
+	chatSeq int64
 	bots    map[string]*Bot
 	codes   map[string]botCode
 	tracker *entities.EntityTracker
