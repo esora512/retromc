@@ -103,6 +103,11 @@
   #mineRow input { flex: 1 1 0; width: calc(30 * var(--u)); }
 
   /* the bag: Minecraft's inventory slots */
+  #chest { display: grid; grid-template-columns: repeat(9, 1fr); background: #c6c6c6; padding: calc(3 * var(--u));
+           border: calc(2 * var(--u)) solid; border-color: #fff #555 #555 #fff; }
+  #chestMenu { margin-top: calc(4 * var(--u)); align-items: center; }
+  #chestName { flex: 2 1 100%; }
+  #chestHint { margin-top: calc(3 * var(--u)); }
   #bag { display: grid; grid-template-columns: repeat(9, 1fr); gap: 0; background: #c6c6c6; padding: calc(3 * var(--u));
          border: calc(2 * var(--u)) solid; border-color: #fff #555 #555 #fff; }
   .slot { position: relative; aspect-ratio: 1; background: var(--slot); border: var(--u) solid;
@@ -204,6 +209,16 @@
         <button id="holdBtn" class="go">Hold</button><button id="moveBtn">Move</button><button id="dropBtn" class="stop">Drop</button>
       </div>
       <p class="dim" id="bagHint">Click a slot to hold, move or drop it. Drag to rearrange.</p>
+    </section>
+
+    <section class="panel" id="homePanel" hidden>
+      <h2>Home chest</h2>
+      <div id="chest" class="bagGrid"></div>
+      <div id="chestMenu" class="row" hidden>
+        <span id="chestName" class="dim"></span>
+        <button id="fetchBtn" class="go">Fetch</button>
+      </div>
+      <p class="dim" id="chestHint"></p>
     </section>
 
     <section class="panel">
@@ -385,7 +400,7 @@ function showState() {
     sel.value = list.some(n => n.name === keep) ? keep : list.length ? list[0].name : "";
   }
   $("view").classList.toggle("nether", S.dim === -1);
-  showBag(); showStats(); showLog();
+  showBag(); showChest(); showStats(); showLog();
 }
 
 function drawHearts(hp) {
@@ -499,6 +514,47 @@ function pickSlot(i) {
 $("holdBtn").onclick = () => { if (picked !== null) order("hold", [String(picked)]); picked = null; bagKey = ""; showBag(); };
 $("dropBtn").onclick = () => { if (picked !== null) order("drop", [String(picked)]); picked = null; bagKey = ""; showBag(); };
 $("moveBtn").onclick = () => { moving = picked; bagKey = ""; showBag(); };
+// the home chest: what's in it, and fetching a stack (it walks home for it)
+let chestKey = "", chestPicked = null;
+$("fetchBtn").onclick = () => { if (chestPicked !== null) order("fetch", [String(chestPicked)]); chestPicked = null; chestKey = ""; showChest(); };
+function slotDiv(it, onclick) {
+  const d = document.createElement("div"); d.className = "slot";
+  if (it) {
+    d.appendChild(icon(it.id, it.meta));
+    d.title = it.name + (it.maxDur ? ` (${it.maxDur - it.meta}/${it.maxDur})` : "");
+    if (it.count > 1) { const b = document.createElement("b"); b.textContent = it.count; d.appendChild(b); }
+    if (it.maxDur && it.meta > 0) {
+      const left = 1 - it.meta / it.maxDur, dur = document.createElement("div"); dur.className = "dur";
+      dur.innerHTML = `<i style="width:${left * 100}%;background:hsl(${left * 120},90%,50%)"></i>`; d.appendChild(dur);
+    }
+  }
+  if (onclick) d.onclick = onclick;
+  return d;
+}
+function showChest() {
+  $("homePanel").hidden = !S.home;
+  if (!S.home) return;
+  const key = JSON.stringify([S.homeItems, S.homeSize, S.homeTrusted, S.out, chestPicked]);
+  if (key === chestKey) return;
+  chestKey = key;
+  const box = $("chest"); box.innerHTML = "";
+  const items = new Map((S.homeItems || []).map(it => [it.slot, it]));
+  const canTake = S.out && S.homeTrusted;
+  for (let i = 0; i < (S.homeSize || 27); i++) {
+    const it = items.get(i), d = slotDiv(it, canTake && it ? () => { chestPicked = chestPicked === i ? null : i; chestKey = ""; showChest(); } : null);
+    if (i === chestPicked) d.classList.add("picked");
+    box.appendChild(d);
+  }
+  box.hidden = !S.homeItems;
+  const it = chestPicked !== null && items.get(chestPicked);
+  $("chestMenu").hidden = !it;
+  if (it) $("chestName").textContent = it.name;
+  $("chestHint").textContent = !S.homeItems ? "The chest is far away (not loaded), so its contents aren't shown."
+    : !S.homeTrusted ? "It unloads here, but only takes things out of a chest you set in game: stand next to it and type /bot home."
+    : !S.out ? "Send it out to fetch things."
+    : "Click a stack to fetch it. It also comes here for a tool by itself when a job needs one.";
+}
+
 function showBag() {
   const key = JSON.stringify([S.items, S.held, S.out, picked, moving, S.manual]);
   if (key === bagKey) return;

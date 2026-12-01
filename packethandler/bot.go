@@ -72,7 +72,8 @@ type BotStats struct {
 }
 
 type BotTask struct {
-	Kind  string   `json:"kind"` // "", "mine", "goto", "come", "deposit"
+	Kind  string   `json:"kind"`           // "", "mine", "goto", "come", "deposit", "collect", "fetch", "restock"
+	Slot  int      `json:"slot,omitempty"` // fetch: the home chest's slot
 	Block byte     `json:"block,omitempty"`
 	Want  int      `json:"want,omitempty"`
 	Done  int      `json:"done,omitempty"`
@@ -104,7 +105,10 @@ type Bot struct {
 	Tokens  []string         `json:"tokens,omitempty"` // sha256 of the browser sessions' tokens
 	Task    BotTask          `json:"task"`
 	Manual  bool             `json:"manual,omitempty"` // the owner chose what it holds: don't swap tools
-	Held    int              `json:"held,omitempty"`   // the hotbar slot (36-44) in its hand
+	// HomeTrusted: the owner set the home chest standing next to it (or it's in their claim), so the bot may also take
+	// things out of it. A home picked from the web page on someone else's chest is for unloading only.
+	HomeTrusted bool `json:"homeTrusted,omitempty"`
+	Held        int  `json:"held,omitempty"` // the hotbar slot (36-44) in its hand
 
 	pl        *player.Player
 	spawnIP   string
@@ -456,6 +460,8 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		b.doDeposit(w)
 	case "collect":
 		b.doCollect(w)
+	case "fetch", "restock":
+		b.doFetch(w)
 	}
 }
 
@@ -821,6 +827,13 @@ func (b *Bot) doMine(w *level.World) {
 	}
 	b.status = fmt.Sprintf("Mining %s (%d/%d)", name, t.Done, t.Want)
 	if !b.canHarvest(t.Block) {
+		if chest := b.homeChest(w); chest != nil && b.HomeTrusted && !b.invFull() && bestToolSlot(chest, t.Block) >= 0 {
+			b.event("No tool for %s in the bag: going home for one", name)
+			resume := *t
+			b.setTask(BotTask{Kind: "restock", Block: t.Block})
+			b.resume = &resume
+			return
+		}
 		if b.Manual {
 			held := b.pl.Inventory.Items[b.pl.HotbarSlot]
 			b.event("What it holds (%s) gets nothing out of %s. Hold a better pickaxe or turn auto tools on", itemName(held.TypeId, held.Metadata), name)
@@ -1127,10 +1140,143 @@ func (b *Bot) doDeposit(w *level.World) {
 		broadcastChestContents(w, nil, chest)
 	}
 	resume := b.resume
+	if b.HomeTrusted {
+		b.restock(w, chest, resume)
+	}
 	b.setTask(BotTask{})
 	if resume != nil && b.invFull() {
 		b.event("The chest is full, stopping")
 	} else if resume != nil {
+		b.setTask(*resume)
+	}
+	b.wait = 10
+}
+
+// ---------------------------------------------------------------- taking things from home
+
+func (b *Bot) homeChest(w *level.World) *inventory.Chest {
+	if b.pl == nil || b.Home == nil || b.HomeDim != b.pl.Dimension {
+		return nil
+	}
+	return w.GetChest(b.Home.X, b.Home.Y, b.Home.Z, b.HomeDim)
+}
+
+// bestToolSlot: the chest slot with the fastest tool that gets drops out of the block; -1 if there's none
+func bestToolSlot(c *inventory.Chest, block byte) int {
+	best, bestTicks := -1, math.MaxInt32
+	for i, it := range c.Items {
+		if it.TypeId == -1 || !toolHelps(block, it) || !canHarvest(block, it) {
+			continue
+		}
+		if t := digTicks(block, it); t < bestTicks {
+			best, bestTicks = i, t
+		}
+	}
+	return best
+}
+
+// take moves a chest stack (as much as fits) into the bag; returns what moved, and the bag slot it went to
+func (b *Bot) take(w *level.World, c *inventory.Chest, slot int) (string, int) {
+	if slot < 0 || slot >= len(c.Items) || c.Items[slot].TypeId == -1 {
+		return "", -1
+	}
+	it := c.Items[slot]
+	before := it.Count
+	touched := b.pl.Inventory.PickupItem(&it)
+	if it.Count == before {
+		return "", -1
+	}
+	if it.Count == 0 {
+		c.Items[slot] = inventory.EmptyItem()
+	} else {
+		c.Items[slot] = it
+	}
+	w.MarkContainerChanged(b.Home.X, b.Home.Z, b.HomeDim)
+	broadcastChestContents(w, nil, c)
+	b.pl.MovementState.ArmSwing = true
+	to := -1
+	if len(touched) > 0 {
+		to = int(touched[len(touched)-1])
+	}
+	return fmt.Sprintf("%d %s", before-it.Count, itemName(it.TypeId, it.Metadata)), to
+}
+
+// restock, at the home chest: a tool for the job it's going back to (when it has none that works), and food when
+// it's hurt and has none
+func (b *Bot) restock(w *level.World, c *inventory.Chest, job *BotTask) {
+	if job != nil && job.Kind == "mine" && !b.canHarvest(job.Block) {
+		if what, to := b.take(w, c, bestToolSlot(c, job.Block)); what != "" {
+			b.event("Took %s from the chest", what)
+			if b.Manual && to >= 0 { // the owner picks its tools: put the new one in its hand
+				b.Hold(w, to)
+			}
+		} else {
+			b.event("No tool for %s in the chest either", blockName(job.Block))
+		}
+	}
+	if b.pl.HP <= 14 {
+		hasFood := false
+		for i := inventory.MainInventoryStart; i <= inventory.HotbarEnd; i++ {
+			_, ok := botFood[b.pl.Inventory.Items[i].TypeId]
+			hasFood = hasFood || ok
+		}
+		for i, it := range c.Items {
+			if _, ok := botFood[it.TypeId]; ok && !hasFood {
+				if what, _ := b.take(w, c, i); what != "" {
+					b.event("Took %s from the chest to eat", what)
+				}
+				break
+			}
+		}
+	}
+}
+
+// doFetch walks home, takes what it was sent for (fetch: a chest slot; restock: a tool for its job) and goes back
+// to what it was doing
+func (b *Bot) doFetch(w *level.World) {
+	if b.Home == nil || !b.HomeTrusted {
+		b.event("It may only take things from a home chest you set in game (/bot home)")
+		b.setTask(BotTask{})
+		return
+	}
+	home := *b.Home
+	if b.HomeDim != b.pl.Dimension {
+		b.event("Home is in another dimension")
+		b.setTask(BotTask{})
+		return
+	}
+	b.status = "Going home to get something"
+	if !touching(b.feet(), home) {
+		if b.walkFar(w, func(p BlockPos) bool { return touching(p, home) }, home) == navFailed {
+			b.event("Couldn't find the way home")
+			b.setTask(BotTask{})
+		}
+		return
+	}
+	chest := b.homeChest(w)
+	if chest == nil {
+		b.event("The home chest is gone")
+		b.Home = nil
+		b.setTask(BotTask{})
+		return
+	}
+	b.lookAt(float64(home.X)+0.5, float64(home.Y)+0.5, float64(home.Z)+0.5)
+	resume := b.resume
+	if b.Task.Kind == "fetch" {
+		if what, _ := b.take(w, chest, b.Task.Slot); what != "" {
+			b.event("Took %s from the chest", what)
+		} else {
+			b.event("Couldn't take that (gone, or the bag is full)")
+		}
+	} else {
+		job := &BotTask{Kind: "mine", Block: b.Task.Block}
+		if resume != nil {
+			job = resume
+		}
+		b.restock(w, chest, job)
+	}
+	b.setTask(BotTask{})
+	if resume != nil {
 		b.setTask(*resume)
 	}
 	b.wait = 10

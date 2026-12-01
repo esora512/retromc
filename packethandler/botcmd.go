@@ -26,6 +26,7 @@ var botHelp = []string{
 	"/bot give - hand it what you hold    /bot take - get its bag",
 	"/bot hold <1-9> - which hotbar slot it holds    /bot autotool on|off",
 	"/bot collect - pick up items lying around",
+	"/bot fetch <item> - get it from the home chest, e.g. iron_pickaxe",
 	"/bot status    /bot link - a code for the web page",
 }
 
@@ -65,9 +66,9 @@ func handleBotCommand(w *level.World, pl *player.Player, args []string) bool {
 			say("§cStand next to a chest to make it home")
 			return false
 		}
-		b.Home, b.HomeDim = &home, pl.Dimension
+		b.Home, b.HomeDim, b.HomeTrusted = &home, pl.Dimension, true // you stood next to it: it may take from it too
 		b.event("New home chest at %d %d %d", home.X, home.Y, home.Z)
-		say("Home chest set at %d %d %d", home.X, home.Y, home.Z)
+		say("Home chest set at %d %d %d (it unloads there and may take tools and food from it)", home.X, home.Y, home.Z)
 	case "give":
 		if !near() {
 			return false
@@ -241,8 +242,12 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 			return "", fmt.Errorf("that chest is in %s's claim", owner)
 		}
 		home := BlockPos{c[0], c[1], c[2]}
-		b.Home, b.HomeDim = &home, b.pl.Dimension
+		owner, claimed := w.ClaimOwner(c[0], c[1], c[2], b.pl.Dimension)
+		b.Home, b.HomeDim, b.HomeTrusted = &home, b.pl.Dimension, claimed && owner == b.Owner
 		b.event("New home chest at %d %d %d", home.X, home.Y, home.Z)
+		if !b.HomeTrusted {
+			return "Home set. It unloads there; to let it take things out, set it in game with /bot home next to the chest", nil
+		}
 		return "Home set", nil
 	case "hold", "swap", "drop":
 		var slots []int
@@ -279,6 +284,43 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		b.collected = b.bagTotal()
 		b.event("Picking up what's lying around")
 		return "Picking things up", nil
+	case "fetch":
+		if b.Home == nil {
+			return "", fmt.Errorf("set a home chest first (/bot home next to a chest)")
+		}
+		if !b.HomeTrusted {
+			return "", fmt.Errorf("it may only take from a home chest you set in game: stand next to it and type /bot home")
+		}
+		chest := b.homeChest(w)
+		if chest == nil {
+			return "", fmt.Errorf("the home chest isn't loaded or is gone")
+		}
+		if len(args) == 0 {
+			return "", fmt.Errorf("fetch what? e.g. /bot fetch iron_pickaxe")
+		}
+		slot := -1
+		if n, err := strconv.Atoi(args[0]); err == nil {
+			slot = n
+		} else {
+			want := strings.ReplaceAll(strings.ToLower(strings.Join(args, "_")), " ", "_")
+			for i, it := range chest.Items {
+				if it.TypeId != -1 && strings.Contains(strings.ReplaceAll(itemName(it.TypeId, it.Metadata), " ", "_"), want) {
+					slot = i
+					break
+				}
+			}
+		}
+		if slot < 0 || slot >= len(chest.Items) || chest.Items[slot].TypeId == -1 {
+			return "", fmt.Errorf("that isn't in the home chest")
+		}
+		it := chest.Items[slot]
+		resume := b.Task
+		b.setTask(BotTask{Kind: "fetch", Slot: slot})
+		if resume.Kind == "mine" || resume.Kind == "collect" {
+			b.resume = &resume
+		}
+		b.event("Going home for %s", itemName(it.TypeId, it.Metadata))
+		return "Going to get it", nil
 	case "deposit":
 		if b.Home == nil {
 			return "", fmt.Errorf("set a home chest first (/bot home next to a chest)")
@@ -333,35 +375,38 @@ type BotItemView struct {
 }
 
 type BotView struct {
-	Owner    string        `json:"owner"`
-	Name     string        `json:"name"`
-	Out      bool          `json:"out"`
-	OwnerOn  bool          `json:"ownerOnline"`
-	X        float64       `json:"x"`
-	Y        float64       `json:"y"`
-	Z        float64       `json:"z"`
-	Dim      int32         `json:"dim"`
-	Yaw      float32       `json:"yaw"`
-	HP       int16         `json:"hp"`
-	Status   string        `json:"status"`
-	Anim     string        `json:"anim"`
-	Task     BotTask       `json:"task"`
-	TaskName string        `json:"taskBlock,omitempty"`
-	Dig      *BotDigView   `json:"dig,omitempty"`
-	Break    *BotDigView   `json:"break,omitempty"`
-	Path     []BlockPos    `json:"path"`
-	Items    []BotItemView `json:"items"`
-	Held     int           `json:"held"`
-	Stats    BotStats      `json:"stats"`
-	Log      []BotEvent    `json:"log"`
-	Home     *BlockPos     `json:"home,omitempty"`
-	Death    *BotMark      `json:"death,omitempty"`
-	Tick     int64         `json:"tick"`
-	Mineable []string      `json:"mineable"`
-	Nearby   []BotNearby   `json:"nearby"`
-	Manual   bool          `json:"manual"`
-	Skin     []string      `json:"skin,omitempty"`
-	Entities []BotEntity   `json:"entities"`
+	Owner       string        `json:"owner"`
+	Name        string        `json:"name"`
+	Out         bool          `json:"out"`
+	OwnerOn     bool          `json:"ownerOnline"`
+	X           float64       `json:"x"`
+	Y           float64       `json:"y"`
+	Z           float64       `json:"z"`
+	Dim         int32         `json:"dim"`
+	Yaw         float32       `json:"yaw"`
+	HP          int16         `json:"hp"`
+	Status      string        `json:"status"`
+	Anim        string        `json:"anim"`
+	Task        BotTask       `json:"task"`
+	TaskName    string        `json:"taskBlock,omitempty"`
+	Dig         *BotDigView   `json:"dig,omitempty"`
+	Break       *BotDigView   `json:"break,omitempty"`
+	Path        []BlockPos    `json:"path"`
+	Items       []BotItemView `json:"items"`
+	Held        int           `json:"held"`
+	Stats       BotStats      `json:"stats"`
+	Log         []BotEvent    `json:"log"`
+	Home        *BlockPos     `json:"home,omitempty"`
+	Death       *BotMark      `json:"death,omitempty"`
+	Tick        int64         `json:"tick"`
+	Mineable    []string      `json:"mineable"`
+	Nearby      []BotNearby   `json:"nearby"`
+	Manual      bool          `json:"manual"`
+	HomeTrusted bool          `json:"homeTrusted"`
+	HomeItems   []BotItemView `json:"homeItems"` // the home chest, when its chunk is loaded (nil otherwise)
+	HomeSize    int           `json:"homeSize,omitempty"`
+	Skin        []string      `json:"skin,omitempty"`
+	Entities    []BotEntity   `json:"entities"`
 }
 
 type BotDigView struct {
@@ -388,7 +433,20 @@ func (b *Bot) View(w *level.World) BotView {
 	v := BotView{Owner: b.Owner, Name: BotName(b.Owner), Out: b.pl != nil, Status: b.status, Anim: b.anim,
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
 	v.Skin = SkinColors(b.Owner)
-	v.Manual = b.Manual
+	v.Manual, v.HomeTrusted = b.Manual, b.HomeTrusted
+	if chest := b.homeChest(w); chest != nil {
+		v.HomeSize, v.HomeItems = len(chest.Items), []BotItemView{}
+		for i, it := range chest.Items {
+			if it.TypeId == -1 {
+				continue
+			}
+			iv := BotItemView{Slot: i, Id: it.TypeId, Meta: it.Metadata, Count: it.Count, Name: itemName(it.TypeId, it.Metadata)}
+			if kind, _ := toolOf(it.TypeId); kind != "" {
+				iv.MaxDur = int(crafting.Durability(it.TypeId))
+			}
+			v.HomeItems = append(v.HomeItems, iv)
+		}
+	}
 	if v.Nearby == nil {
 		v.Nearby = []BotNearby{}
 	}
