@@ -309,7 +309,7 @@ $("logout").onclick = () => signOut(true);
 let S = null;                   // the bot's state, as the server last told it
 let A = null, nextA = null;   // the area on screen, and a newer one being drawn in the background
 let areaAt = 0, areaFor = null, lastBreakSeen = -1;
-let view = { k: 0, zoom: 2, cut: "auto", detail: 2, follow: true, panX: 0, panY: 0 };
+let view = { k: 0, zoom: 2, cut: "auto", detail: 2, follow: true };
 try { Object.assign(view, JSON.parse(localStorage.getItem("retromc-bot-view") || "{}")); view.follow = true; } catch (e) {}
 const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut, detail: view.detail })); } catch (e) {} };
 
@@ -318,7 +318,7 @@ async function pollState() {
     const s = await api("state");
     S = s;
     showState();
-    const moved = !areaFor || Math.abs(S.x - areaFor[0]) > 16 || Math.abs(S.z - areaFor[2]) > 16 || Math.abs(S.y - areaFor[1]) > 8;
+    const moved = !A || Math.abs(S.y - areaFor[1]) > 8;
     const broke = S.break && S.tick - S.break.ago !== lastBreakSeen;
     if (broke) { lastBreakSeen = S.tick - S.break.ago; spawnParticles(S.break); }
     if (moved || broke || performance.now() - areaAt > 5000) pollArea();
@@ -326,11 +326,36 @@ async function pollState() {
 }
 
 let areaBusy = false;
+// The area follows the camera: it's asked for around where the camera will be in a couple of seconds (where it is,
+// plus how it's moving), so the land ahead is drawn before it comes into view.
+let camVel = { x: 0, z: 0 }, lastCam = null;
+function areaWant() {
+  if (!cam) return null;
+  const lead = 2.5, max = 20;
+  const lx = Math.max(-max, Math.min(max, camVel.x * lead)), lz = Math.max(-max, Math.min(max, camVel.z * lead));
+  return { x: cam.x + lx, z: cam.z + lz };
+}
+function keepAreaAhead(dt) {
+  if (!cam) return;
+  if (lastCam && dt > 0) {
+    const f = 1 - Math.exp(-dt * 2);   // smoothed camera speed, blocks per second
+    camVel = { x: camVel.x + ((cam.x - lastCam.x) / dt - camVel.x) * f, z: camVel.z + ((cam.z - lastCam.z) / dt - camVel.z) * f };
+  }
+  lastCam = { x: cam.x, z: cam.z };
+  const have = nextA || A, want = areaWant();
+  if (!have || !want) return;
+  const midX = have.x0 + have.sx / 2, midZ = have.z0 + have.sz / 2;
+  const far = Math.hypot(want.x - midX, want.z - midZ) > 12;
+  const holes = have.missing > 0 && performance.now() - areaAt > 2000;   // chunks the server is still loading
+  if (far || holes) pollArea();
+}
+
 async function pollArea() {
-  if (areaBusy || performance.now() - areaAt < 1600) return;
+  if (areaBusy || performance.now() - areaAt < 900) return;
   areaBusy = true;
   try {
-    const a = await api("area");
+    const want = areaWant();
+    const a = await api(want ? `area?x=${want.x.toFixed(1)}&z=${want.z.toFixed(1)}` : "area");
     areaAt = a.fetchedAt = performance.now(); areaFor = [S ? S.x : 0, S ? S.y : 0, S ? S.z : 0];
     const cur = nextA || A;
     if (cur && cur.x0 === a.x0 && cur.y0 === a.y0 && cur.z0 === a.z0 && cur.dim === a.dim &&
@@ -342,6 +367,8 @@ async function pollArea() {
       a.ids = new Uint8Array(bin.length); a.meta = new Uint8Array(meta.length); a.light = new Uint8Array(bin.length).fill(0xf0);
       for (let i = 0; i < bin.length; i++) { a.ids[i] = bin.charCodeAt(i); a.meta[i] = meta.charCodeAt(i); }
       for (let i = 0; i < light.length; i++) a.light[i] = light.charCodeAt(i);
+      a.missing = 0;   // columns in chunks the server hasn't loaded yet
+      for (let i = 0; i < a.sx * a.sz; i++) if (a.ids[i] === 254) a.missing++;
       delete a.blocks;
       nextA = a; terrainDirty = true;
     }
@@ -1082,6 +1109,7 @@ function draw(now) {
   requestAnimationFrame(draw);
   const dt = Math.min(0.1, (now - lastFrame) / 1000);
   glide(dt); lastFrame = now; animT += dt;
+  keepAreaAhead(dt);
   driveRaster();
   if (!T || !S) return;
   const { W, H, key, s } = T;
@@ -1193,14 +1221,14 @@ function place(me, dt) {
   cv.style.width = T.W * z + "px"; cv.style.height = T.H * z + "px";
   if (me && (view.follow || !cam)) {
     const want = { x: me.p.x, y: me.p.y + 1, z: me.p.z };
-    if (!cam || Math.abs(cam.x - want.x) + Math.abs(cam.z - want.z) > 24) cam = want;    // first frame, or a teleport
+    if (!cam || Math.abs(cam.x - want.x) + Math.abs(cam.z - want.z) > 200) cam = want;   // first frame, or a teleport
     else {
       const f = 1 - Math.exp(-dt * 12);
       cam = { x: cam.x + (want.x - cam.x) * f, y: cam.y + (want.y - cam.y) * f, z: cam.z + (want.z - cam.z) * f };
     }
   }
   const c = cam ? toScreen(cam.x, cam.y, cam.z) : { x: T.W / 2, y: T.H / 2 };
-  const tx = vw / 2 - c.x * z + view.panX, ty = vh / 2 - c.y * z + view.panY;
+  const tx = vw / 2 - c.x * z, ty = vh / 2 - c.y * z;
   cv.style.transform = `translate(${tx}px, ${ty}px)`;
   // name tags
   const tags = [];
@@ -1228,14 +1256,21 @@ let lastTx = 0, lastTy = 0;
 let drag = null;
 viewEl.addEventListener("pointerdown", e => {
   if (e.target.closest("#menu")) return;
-  drag = { x: e.clientX, y: e.clientY, px: view.panX, py: view.panY, moved: false };
+  drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, moved: false };
   viewEl.setPointerCapture(e.pointerId);
 });
 viewEl.addEventListener("pointermove", e => {
   if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (Math.abs(dx) + Math.abs(dy) > 4) { drag.moved = true; viewEl.classList.add("dragging"); }
-  if (drag.moved) { view.panX = drag.px + dx; view.panY = drag.py + dy; }
+  if (drag.moved && cam && T) {
+    // the screen moved by (mx, my): move the camera's point in the world the other way, on the ground plane
+    const z = view.zoom, s = T.s, mx = (e.clientX - drag.lx) / z, my = (e.clientY - drag.ly) / z;
+    const du = (mx / (2 * s) + my / s) / 2, dv = (my / s - mx / (2 * s)) / 2, nu = T.normals[2], nv = T.normals[1];
+    cam = { x: cam.x - du * nu[0] - dv * nv[0], y: cam.y, z: cam.z - du * nu[2] - dv * nv[2] };
+    view.follow = false; $("followBtn").setAttribute("aria-pressed", "false");
+  }
+  drag.lx = e.clientX; drag.ly = e.clientY;
 });
 viewEl.addEventListener("pointerup", e => {
   viewEl.classList.remove("dragging");
@@ -1243,7 +1278,7 @@ viewEl.addEventListener("pointerup", e => {
   if (!d || d.moved) { if (d && d.moved) { view.follow = false; $("followBtn").setAttribute("aria-pressed", "false"); } return; }
   clickMap(e);
 });
-$("followBtn").onclick = () => { view.follow = true; view.panX = view.panY = 0; $("followBtn").setAttribute("aria-pressed", "true"); };
+$("followBtn").onclick = () => { view.follow = true; $("followBtn").setAttribute("aria-pressed", "true"); };
 $("zoomIn").onclick = () => { view.zoom = Math.min(10, view.zoom + 1); saveView(); };
 $("zoomOut").onclick = () => { view.zoom = Math.max(1, view.zoom - 1); saveView(); };
 $("rotL").onclick = () => { view.k = (view.k + 3) & 3; terrainDirty = true; saveView(); };

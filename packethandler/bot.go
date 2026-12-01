@@ -663,16 +663,32 @@ func (b *Bot) bagTotal() int {
 	return n
 }
 
-// loadAround loads the chunks next to the bot (a player's client asks for them; a bot has to do it itself), so
-// what lies there, like the things it dropped when it died, is back in the world when it gets there
+// loadAround loads the chunks around the bot (a player's client asks for them; a bot has to do it itself), so what
+// lies there, like the things it dropped when it died, is back in the world when it gets there, and the map page
+// has the land ahead to show. The two rings next to it load at once; further out, two chunks per call (every second),
+// closest first, so a long walk never makes the server stutter.
 func (b *Bot) loadAround(w *level.World) {
-	cx, cz := level.ChunkOf(b.pl.X), level.ChunkOf(b.pl.Z)
-	for dx := int32(-2); dx <= 2; dx++ {
-		for dz := int32(-2); dz <= 2; dz++ {
-			w.GetOrCreateChunk(cx+dx, cz+dz, b.pl.Dimension)
+	cx, cz, dim := level.ChunkOf(b.pl.X), level.ChunkOf(b.pl.Z), b.pl.Dimension
+	far := 0
+	for r := int32(0); r <= botLoadRadius; r++ {
+		for dx := -r; dx <= r; dx++ {
+			for dz := -r; dz <= r; dz++ {
+				if max(abs32(dx), abs32(dz)) != r || w.ChunkExists(cx+dx, cz+dz, dim) {
+					continue
+				}
+				if r > 2 {
+					if far >= 2 {
+						return
+					}
+					far++
+				}
+				w.GetOrCreateChunk(cx+dx, cz+dz, dim)
+			}
 		}
 	}
 }
+
+const botLoadRadius = 4 // chunks kept loaded around a bot (the map shows 3 out)
 
 // walkFar is walkTo for any distance: far targets are reached in hops of up to 16 blocks (one long path search
 // would give up), trying a few directions when the straight way is blocked

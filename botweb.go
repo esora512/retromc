@@ -11,9 +11,11 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -242,16 +244,20 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 	}))
 
 	mux.HandleFunc("/bot/api/area", signed(240, func(w http.ResponseWriter, r *http.Request, token, ip string) {
-		if !botLimits.allow("area:"+token, 3, 4*time.Second) {
+		if !botLimits.allow("area:"+token, 5, 4*time.Second) {
 			fail(w, http.StatusTooManyRequests, "slow down")
 			return
 		}
+		// the page asks around its camera (?x=&z=); the server keeps that near the bot
+		cx, errX := strconv.ParseFloat(r.URL.Query().Get("x"), 64)
+		cz, errZ := strconv.ParseFloat(r.URL.Query().Get("z"), 64)
+		centred := errX == nil && errZ == nil && !math.IsNaN(cx) && !math.IsNaN(cz) && !math.IsInf(cx, 0) && !math.IsInf(cz, 0)
 		a, err := onWorld(world, func() *packethandler.BotArea {
 			b := packethandler.Bots.BySession(token)
 			if b == nil {
 				return nil
 			}
-			area := b.Area(world)
+			area := b.Area(world, cx, cz, centred)
 			return &area
 		})
 		switch {

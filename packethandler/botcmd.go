@@ -558,10 +558,58 @@ type BotArea struct {
 
 const botAreaRadius, botAreaDown, botAreaUp = 48, 32, 24
 
-func (b *Bot) Area(w *level.World) BotArea {
-	v := b.View(w)
-	cx, cy, cz := int32(math.Floor(v.X)), int32(math.Floor(v.Y)), int32(math.Floor(v.Z))
-	a := BotArea{X0: cx - botAreaRadius, Z0: cz - botAreaRadius, Y0: max(0, cy-botAreaDown), Dim: v.Dim}
+const botMapReach = 64 // how far from the bot the map may look
+const botMapLoad = 8   // chunks from the bot the map may load
+
+// where the bot is (or was last, or its home), for the map
+func (b *Bot) where() (x, y, z float64, dim int32) {
+	switch {
+	case b.pl != nil:
+		return b.pl.X, b.pl.Y, b.pl.Z, b.pl.Dimension
+	case b.Pos != nil:
+		return b.Pos.X, b.Pos.Y, b.Pos.Z, b.Pos.Dim
+	case b.Home != nil:
+		return float64(b.Home.X) + 0.5, float64(b.Home.Y) + 1, float64(b.Home.Z) + 0.5, b.HomeDim
+	}
+	return 0.5, 70, 0.5, 0
+}
+
+// loadForMap loads up to 3 missing chunks of the box around (cx, cz), closest to the middle first
+func (b *Bot) loadForMap(w *level.World, cx, cz int32, dim int32) {
+	bcx, bcz := level.ChunkOf(b.pl.X), level.ChunkOf(b.pl.Z)
+	type ch struct{ x, z, d int32 }
+	var missing []ch
+	for x := level.WorldToChunkCoord(cx - botAreaRadius); x <= level.WorldToChunkCoord(cx+botAreaRadius); x++ {
+		for z := level.WorldToChunkCoord(cz - botAreaRadius); z <= level.WorldToChunkCoord(cz+botAreaRadius); z++ {
+			if max(abs32(x-bcx), abs32(z-bcz)) > botMapLoad || w.ChunkExists(x, z, dim) {
+				continue
+			}
+			dx, dz := x*16+8-cx, z*16+8-cz
+			missing = append(missing, ch{x, z, dx*dx + dz*dz})
+		}
+	}
+	sort.Slice(missing, func(i, j int) bool { return missing[i].d < missing[j].d })
+	for i := 0; i < len(missing) && i < 3; i++ {
+		w.GetOrCreateChunk(missing[i].x, missing[i].z, dim)
+	}
+}
+
+// Area: the box around (x, z), which the page asks for around its camera, a little ahead of where it's moving.
+// It stays within botMapReach blocks of the bot. Chunks in the box that aren't loaded get loaded, a few per call,
+// closest to the middle first (within botMapLoad chunks of the bot), so the next look has them.
+func (b *Bot) Area(w *level.World, x, z float64, centred bool) BotArea {
+	bx, by, bz, dim := b.where()
+	if !centred {
+		x, z = bx, bz
+	}
+	if d := math.Hypot(x-bx, z-bz); d > botMapReach {
+		x, z = bx+(x-bx)*botMapReach/d, bz+(z-bz)*botMapReach/d
+	}
+	cx, cy, cz := int32(math.Floor(x)), int32(math.Floor(by)), int32(math.Floor(z))
+	if b.pl != nil {
+		b.loadForMap(w, cx, cz, dim)
+	}
+	a := BotArea{X0: cx - botAreaRadius, Z0: cz - botAreaRadius, Y0: max(0, cy-botAreaDown), Dim: dim}
 	top := min(127, cy+botAreaUp)
 	a.SX, a.SZ, a.SY = 2*botAreaRadius, 2*botAreaRadius, int(top-a.Y0+1)
 	n := a.SX * a.SY * a.SZ
