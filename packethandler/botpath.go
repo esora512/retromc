@@ -457,7 +457,15 @@ func init() {
 
 func pretty(s string) string { return strings.ReplaceAll(s, "_", " ") }
 
+// the names of what a bot can mine (the command map has no diamond ore, and calls some blocks oddly)
+var botBlockNames = map[byte]string{1: "stone", 2: "grass", 3: "dirt", 12: "sand", 13: "gravel", 14: "gold ore",
+	15: "iron ore", 16: "coal ore", 17: "log", 18: "leaves", 21: "lapis ore", 24: "sandstone", 56: "diamond ore",
+	73: "redstone ore", 74: "redstone ore", 80: "snow block", 82: "clay", 87: "netherrack", 88: "soul sand", 89: "glowstone"}
+
 func blockName(id byte) string {
+	if n, ok := botBlockNames[id]; ok {
+		return n
+	}
 	if n, ok := blockNames[id]; ok {
 		return pretty(n)
 	}
@@ -477,6 +485,11 @@ func itemName(id int16, meta uint16) string {
 // BlockIdByName turns "iron ore" / "iron_ore" into a block id the bot may mine
 func BlockIdByName(name string) (byte, bool) {
 	name = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), " ", "_")
+	for _, id := range BotMineable {
+		if strings.ReplaceAll(botBlockNames[id], " ", "_") == name {
+			return id, true
+		}
+	}
 	b := constants.GetBlockByName(name)
 	if b.Value < 0 || b.Value > 255 || !botCanMine(byte(b.Value)) {
 		return 0, false
@@ -488,7 +501,7 @@ func BlockIdByName(name string) (byte, bool) {
 func MineableNames() []string {
 	var out []string
 	for _, id := range BotMineable {
-		out = append(out, strings.ReplaceAll(blockNames[id], " ", "_"))
+		out = append(out, strings.ReplaceAll(blockName(id), " ", "_"))
 	}
 	sort.Strings(out)
 	return out

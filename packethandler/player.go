@@ -132,7 +132,6 @@ func handlePlayerInputPacket(p packets.PlayerInputPacket, pl *player.Player, wor
 	// p.StrafeDirection, p.ForwardDirection, p.Jumping, p.Sneaking)
 }
 
-
 func applyFallDamage(world *level.World, pl *player.Player, newX, newY, newZ float64, clientOnGround bool) {
 	if pl.Immune >= 0 || pl.IsRiding != -1 || pl.IsCreative || pl.Skywalk || pl.SkywalkFalling {
 		pl.FallDistance = 0
@@ -1602,7 +1601,7 @@ func tryBoneMeal(world *level.World, p packets.PlaceBlockPacket, oldExisting con
 	}
 	if oldExisting.TypeId == byte(constants.Wheat.Value) {
 		level.BuildWheat(world, p.X, p.Y, p.Z, oldExisting, dim)
-		
+
 	}
 	pl.Inventory.RemoveOne(pl.HotbarSlot)
 	SendSetSlot(pl.Connection, 0, pl.HotbarSlot, pl.Inventory.Items[pl.HotbarSlot])

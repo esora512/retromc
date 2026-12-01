@@ -629,4 +629,3 @@ func BroadcastTime(w *level.World, tick int64) {
 	p := SetTimePacket{Time: tick}
 	w.BroadcastPacket(p.Serialize())
 }
-

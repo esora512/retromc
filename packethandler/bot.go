@@ -123,6 +123,18 @@ type Bot struct {
 	stepping  bool
 	stepFrom  BlockPos
 	blocked   int
+
+	nearby     []BotNearby
+	nearbyTick int64
+	nearbyFrom BlockPos
+}
+
+// BotNearby: a kind of block the bot could go and mine from where it is
+type BotNearby struct {
+	Id    byte   `json:"id"`
+	Name  string `json:"name"`
+	Count int    `json:"count"` // capped at botNearbyCap
+	Dist  int    `json:"dist"`  // blocks to the closest one
 }
 
 type botCode struct {
@@ -654,6 +666,59 @@ func (b *Bot) canHarvest(block byte) bool {
 		}
 	}
 	return false
+}
+
+const botScanR, botScanDown, botScanUp, botNearbyCap = 16, 16, 8, 99
+
+// Nearby lists what the bot could be sent to mine: the blocks pickTarget would consider, in the same box. It's
+// looked at again every 5 seconds, or sooner when the bot has moved.
+func (b *Bot) Nearby(w *level.World, fresh bool) []BotNearby {
+	if b.pl == nil {
+		return nil
+	}
+	f := b.feet()
+	moved := abs32(f.X-b.nearbyFrom.X)+abs32(f.Y-b.nearbyFrom.Y)+abs32(f.Z-b.nearbyFrom.Z) > 3
+	if !fresh && !moved && b.nearby != nil && Bots.tick-b.nearbyTick < 100 {
+		return b.nearby
+	}
+	dim := b.pl.Dimension
+	found := map[byte]*BotNearby{}
+	for y := max(1, f.Y-botScanDown); y <= min(126, f.Y+botScanUp); y++ {
+		for z := f.Z - botScanR; z <= f.Z+botScanR; z++ {
+			for x := f.X - botScanR; x <= f.X+botScanR; x++ {
+				if !w.IsLoaded(x, z, dim) {
+					x |= 15
+					continue
+				}
+				id := w.GetBlock(x, byte(y), z, dim).TypeId
+				if !botCanMine(id) || id == 18 {
+					continue
+				}
+				n := found[id]
+				d := int(math.Sqrt(float64((x-f.X)*(x-f.X) + (y-f.Y)*(y-f.Y) + (z-f.Z)*(z-f.Z))))
+				if n != nil && n.Count >= botNearbyCap && d >= n.Dist { // enough of them, and not a closer one
+					continue
+				}
+				if !targetable(w, BlockPos{x, y, z}, dim) {
+					continue
+				}
+				if n == nil {
+					n = &BotNearby{Id: id, Name: blockName(id), Dist: d}
+					found[id] = n
+				}
+				n.Count = min(botNearbyCap, n.Count+1)
+				n.Dist = min(n.Dist, d)
+			}
+		}
+	}
+	out := []BotNearby{}
+	for _, id := range BotMineable { // keep the list in a steady order
+		if n := found[id]; n != nil {
+			out = append(out, *n)
+		}
+	}
+	b.nearby, b.nearbyTick, b.nearbyFrom = out, Bots.tick, f
+	return out
 }
 
 // pickTarget finds the closest block of the task's kind the bot can get to

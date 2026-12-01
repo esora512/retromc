@@ -166,6 +166,16 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 			}
 			count = n
 		}
+		seen := false
+		for _, n := range b.Nearby(w, true) {
+			seen = seen || n.Id == id
+		}
+		if !seen {
+			if isOreId(id) {
+				return "", fmt.Errorf("no %s in sight nearby. Mine stone: the bot grabs any ore it uncovers", blockName(id))
+			}
+			return "", fmt.Errorf("no %s nearby", blockName(id))
+		}
 		b.setTask(BotTask{Kind: "mine", Block: id, Want: count})
 		b.event("New job: mine %d %s", count, blockName(id))
 		return fmt.Sprintf("Mining %d %s", count, blockName(id)), nil
@@ -298,6 +308,8 @@ type BotView struct {
 	Death    *BotMark      `json:"death,omitempty"`
 	Tick     int64         `json:"tick"`
 	Mineable []string      `json:"mineable"`
+	Nearby   []BotNearby   `json:"nearby"`
+	Skin     []string      `json:"skin,omitempty"`
 	Entities []BotEntity   `json:"entities"`
 }
 
@@ -311,18 +323,23 @@ type BotDigView struct {
 }
 
 type BotEntity struct {
-	Kind string  `json:"kind"` // player, bot, mob, item
-	Name string  `json:"name"`
-	X    float64 `json:"x"`
-	Y    float64 `json:"y"`
-	Z    float64 `json:"z"`
-	Id   int32   `json:"id"`
-	Item int32   `json:"item,omitempty"`
+	Kind string   `json:"kind"` // player, bot, mob, item
+	Name string   `json:"name"`
+	X    float64  `json:"x"`
+	Y    float64  `json:"y"`
+	Z    float64  `json:"z"`
+	Id   int32    `json:"id"`
+	Item int32    `json:"item,omitempty"`
+	Skin []string `json:"skin,omitempty"`
 }
 
 func (b *Bot) View(w *level.World) BotView {
 	v := BotView{Owner: b.Owner, Name: BotName(b.Owner), Out: b.pl != nil, Status: b.status, Anim: b.anim,
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
+	v.Skin = SkinColors(b.Owner)
+	if v.Nearby == nil {
+		v.Nearby = []BotNearby{}
+	}
 	if v.Status == "" {
 		v.Status = "Off duty"
 	}
@@ -353,6 +370,7 @@ func (b *Bot) View(w *level.World) BotView {
 			v.Path = append(v.Path, b.path[:min(len(b.path), 64)]...)
 		}
 		v.Entities = nearbyEntities(w, b, pl.X, pl.Z, pl.Dimension)
+		v.Nearby = b.Nearby(w, false)
 	} else if b.Pos != nil {
 		v.X, v.Y, v.Z, v.Dim = b.Pos.X, b.Pos.Y, b.Pos.Z, b.Pos.Dim
 	} else if b.Home != nil {
@@ -389,7 +407,9 @@ func nearbyEntities(w *level.World, b *Bot, x, z float64, dim int32) []BotEntity
 			}
 			be.Kind, be.Name = "player", t.Username
 			if t.IsBot {
-				be.Kind = "bot"
+				be.Kind, be.Skin = "bot", ownerSkin(t.Username)
+			} else {
+				be.Skin = SkinColors(t.Username)
 			}
 		case *entities.Mob:
 			if t.GetHP() <= 0 {
