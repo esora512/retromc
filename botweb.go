@@ -222,7 +222,7 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 		reply(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 
-	mux.HandleFunc("/bot/api/state", signed(240, func(w http.ResponseWriter, r *http.Request, token, ip string) {
+	mux.HandleFunc("/bot/api/state", signed(600, func(w http.ResponseWriter, r *http.Request, token, ip string) {
 		v, err := onWorld(world, func() *packethandler.BotView {
 			b := packethandler.Bots.BySession(token)
 			if b == nil {

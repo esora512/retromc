@@ -277,7 +277,7 @@ $("login").onsubmit = async e => {
 $("logout").onclick = () => signOut(true);
 
 // ---------------------------------------------------------------- state
-let S = null, prevS = null, stateAt = 0, prevAt = 0;   // the last two states, to slide entities between them
+let S = null;                   // the bot's state, as the server last told it
 let A = null;                                          // the block area around the bot
 let areaAt = 0, areaFor = null, lastBreakSeen = -1;
 let view = { k: 0, zoom: 2, cut: "auto", detail: 2, follow: true, panX: 0, panY: 0 };
@@ -287,7 +287,7 @@ const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.str
 async function pollState() {
   try {
     const s = await api("state");
-    prevS = S; prevAt = stateAt; S = s; stateAt = performance.now();
+    S = s;
     showState();
     const moved = !areaFor || Math.abs(S.x - areaFor[0]) > 6 || Math.abs(S.z - areaFor[2]) > 6 || Math.abs(S.y - areaFor[1]) > 4;
     const broke = S.break && S.tick - S.break.ago !== lastBreakSeen;
@@ -876,22 +876,29 @@ function lightAt(wx, wy, wz, floor) {
   return [Math.max(floor, sk * L.tint[0], bl * 1.05), Math.max(floor, sk * L.tint[1], bl * 0.88), Math.max(floor, sk * L.tint[2], bl * 0.66)];
 }
 
-// slide an entity from where it was in the previous state to where it is now
-function lerpEntity(id, kind, cur) {
-  if (!prevS || !prevS.entities) return cur;
-  const f = Math.min(1, (performance.now() - stateAt) / Math.max(200, stateAt - prevAt));
-  const old = kind === "me" ? (prevS.out ? prevS : null) : prevS.entities.find(e => e.id === id);
-  if (!old) return cur;
-  const d = Math.abs(old.x - cur.x) + Math.abs(old.z - cur.z) + Math.abs(old.y - cur.y);
-  if (d > 6) return cur;
-  return { x: old.x + (cur.x - old.x) * f, y: old.y + (cur.y - old.y) * f, z: old.z + (cur.z - old.z) * f };
+// Entities glide: every frame each one moves part of the way towards where the server last said it is, so a new
+// answer never makes anything jump (only a real teleport, more than 6 blocks, does).
+const shown = new Map();
+function glide(dt) {
+  if (!S) return;
+  const f = 1 - Math.exp(-dt * 9), live = new Set();
+  const step = (id, cur) => {
+    live.add(id);
+    const p = shown.get(id);
+    if (!p || Math.abs(p.x - cur.x) + Math.abs(p.y - cur.y) + Math.abs(p.z - cur.z) > 6) { shown.set(id, { x: cur.x, y: cur.y, z: cur.z }); return; }
+    p.x += (cur.x - p.x) * f; p.y += (cur.y - p.y) * f; p.z += (cur.z - p.z) * f;
+  };
+  if (S.out) step("me", S);
+  for (const e of S.entities || []) step(e.id, e);
+  for (const id of shown.keys()) if (!live.has(id)) shown.delete(id);
 }
+function lerpEntity(id, kind, cur) { return shown.get(kind === "me" ? "me" : id) || cur; }
 
 let lastFrame = performance.now(), animT = 0;
 function draw(now) {
   requestAnimationFrame(draw);
-  if (now - lastFrame < 66) return;            // about 15 frames a second: pixel art doesn't need more
-  const dt = (now - lastFrame) / 1000; lastFrame = now; animT += dt;
+  const dt = Math.min(0.1, (now - lastFrame) / 1000);
+  glide(dt); lastFrame = now; animT += dt;
   if (T && A && Math.abs(worldTime() - T.time) > 80) terrainDirty = true;   // the sun moved: light it again
   if (terrainDirty) renderTerrain();
   if (!T || !S) return;
@@ -923,7 +930,7 @@ function draw(now) {
       if (ch === " " || !sp.c[ch]) return;
       plot(left + rx * s, top + ry * s, ch === sp.glow ? sp.c[ch] : lit(sp.c[ch], l), k, false, opts.tag);
     }));
-    return { s: sc, k, top, left, l };
+    return { s: sc, k, top, left, l, p: pos };
   };
 
   // the path ahead: yellow dots on the ground
@@ -989,21 +996,27 @@ function draw(now) {
   if (S.death && S.death.dim === A.dim) marker(Math.floor(S.death.x), Math.floor(S.death.y) - 1, Math.floor(S.death.z), ["r r", " r ", "r r"], { r: [230, 30, 30] });
 
   g.putImageData(frame, 0, 0);
-  place(me);
+  place(me, dt);
 }
 
 // ---- camera: the canvas is scaled by whole numbers and slid so the bot stays in the middle
 const viewEl = $("view"), tagsEl = $("tags");
-let camX = null, camY = null;
-function place(me) {
+// The camera looks at a point in the world (not on the canvas), so loading a new area around the bot doesn't move
+// it, and it eases towards the bot by time, not by frames.
+let cam = null;
+function place(me, dt) {
   const z = view.zoom, vw = viewEl.clientWidth, vh = viewEl.clientHeight;
   cv.style.width = T.W * z + "px"; cv.style.height = T.H * z + "px";
-  let wantX = camX, wantY = camY;
-  if (view.follow && me) { wantX = me.s.x; wantY = me.s.y - 4; }
-  if (wantX === null) { wantX = T.W / 2; wantY = T.H / 2; }
-  camX = camX === null || !view.follow ? wantX : camX + (wantX - camX) * 0.25;
-  camY = camY === null || !view.follow ? wantY : camY + (wantY - camY) * 0.25;
-  const tx = Math.round(vw / 2 - camX * z + view.panX), ty = Math.round(vh / 2 - camY * z + view.panY);
+  if (me && (view.follow || !cam)) {
+    const want = { x: me.p.x, y: me.p.y + 1, z: me.p.z };
+    if (!cam || Math.abs(cam.x - want.x) + Math.abs(cam.z - want.z) > 24) cam = want;    // first frame, or a teleport
+    else {
+      const f = 1 - Math.exp(-dt * 12);
+      cam = { x: cam.x + (want.x - cam.x) * f, y: cam.y + (want.y - cam.y) * f, z: cam.z + (want.z - cam.z) * f };
+    }
+  }
+  const c = cam ? toScreen(cam.x, cam.y, cam.z) : { x: T.W / 2, y: T.H / 2 };
+  const tx = vw / 2 - c.x * z + view.panX, ty = vh / 2 - c.y * z + view.panY;
   cv.style.transform = `translate(${tx}px, ${ty}px)`;
   // name tags
   const tags = [];
@@ -1056,7 +1069,7 @@ const showCut = () => $("cutBtn").textContent = "Cut: " + view.cut;
 const showDetail = () => $("detailBtn").textContent = "Detail: " + 4 * (view.detail || 2) + " px";
 $("detailBtn").onclick = () => {   // keep the map about the same size on screen
   const old = view.detail || 2; view.detail = old % 3 + 1;
-  view.zoom = Math.max(1, Math.round(view.zoom * old / view.detail)); camX = camY = null;
+  view.zoom = Math.max(1, Math.round(view.zoom * old / view.detail));
   showDetail(); terrainDirty = true; saveView();
 };
 $("cutBtn").onclick = () => { view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };
@@ -1091,13 +1104,19 @@ function clickMap(e) {
 }
 
 // ---------------------------------------------------------------- go
-let timers = [];
+let pollGen = 0;
 function start() {
   $("login").hidden = true; $("app").hidden = false;
   showCut(); showDetail();
-  timers.forEach(clearInterval);
-  pollState();
-  timers = [setInterval(pollState, 1000)];
+  const gen = ++pollGen;          // signing in again stops the old loop
+  // every 250 ms while the bot is on the move (so it glides instead of jumping), every second otherwise
+  const loop = async () => {
+    if (gen !== pollGen) return;
+    await pollState();
+    const moving = S && S.out && (S.anim === "walk" || S.anim === "fall" || S.anim === "fight");
+    setTimeout(loop, moving ? 250 : 1000);
+  };
+  loop();
 }
 requestAnimationFrame(draw);
 if (token) start(); else { $("login").hidden = false; }
