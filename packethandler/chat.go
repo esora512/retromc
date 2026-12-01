@@ -55,6 +55,7 @@ var commandHelp = []struct {
 	{"/claim", "/claim | /claim <add | remove> [<x1> <y1> <z1> <x2> <y2> <z2>]"},
 	{"/ban", "/ban <player>"},
 	{"/clear", "/clear"},
+	{"/bots", "/bots <off | on | status | stop <player>> (the bot kill switch)"},
 	{"/bot", "/bot <spawn | despawn | stop | mine <block> [count] | come | home | deposit | give | take | status | link>"},
 }
 
@@ -146,6 +147,8 @@ func permitted(world *level.World, pl *player.Player, message string) bool {
 		return perms.CanDebug
 	case strings.HasPrefix(message, "/skywalk"):
 		return perms.CanSkywalk
+	case strings.HasPrefix(message, "/bots"): // the bot kill switch: moderators
+		return perms.CanBan
 	case strings.HasPrefix(message, "/chainmine"):
 		return perms.CanChainmine
 	}
@@ -173,6 +176,11 @@ func handleChatMessageInPacket(p packets.ChatMessagePacket, pl *player.Player, w
 		log.Printf("%s (%s) issued: %s", pl.Username, remoteIP(pl.Connection), logged)
 		if !permitted(world, pl, message) {
 			sendNoPermission(pl, cmdName)
+			return false
+		}
+
+		if cmdName == "/bots" {
+			handleBotsAdmin(world, pl, strings.Fields(message)[1:])
 			return false
 		}
 

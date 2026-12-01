@@ -130,6 +130,8 @@ type Bot struct {
 	stepping  bool
 	stepFrom  BlockPos
 	blocked   int
+	hurtBy    string // what hurt it last ("fell 25 blocks", "killed by a Zombie"), for the death message
+	hurtTick  int64
 	hop       *BlockPos // the next stop on a long trip
 	hopFails  int
 	deathSeen bool // a collect job has been to where it died
@@ -154,6 +156,7 @@ type botCode struct {
 }
 
 type BotManager struct {
+	off     bool       // the kill switch: no bots in the world (/bots off)
 	chat    []ChatLine // what was said in game lately, for the page
 	chatSeq int64
 	bots    map[string]*Bot
@@ -231,6 +234,9 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 	if b.pl != nil {
 		return errors.New("your bot is already out")
 	}
+	if m.off {
+		return errors.New("bots are switched off on this server right now")
+	}
 	if m.online() >= botMaxOnline {
 		return fmt.Errorf("the server already has %d bots out", botMaxOnline)
 	}
@@ -279,6 +285,7 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 	b.spawnIP = ip
 	b.lastHP = pl.HP
 	b.deadFor = 0
+	b.hurtBy = ""
 	b.clearNav()
 	b.status = "Ready"
 	b.event("Spawned at %d %d %d", feet.X, feet.Y, feet.Z)
@@ -287,6 +294,62 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 		w.RelayEvent(BotName(b.Owner), b.Owner+"'s bot clocked in")
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------- the kill switch
+
+// SwitchOff calls every bot back and lets none out until SwitchOn; it stays off across restarts
+func (m *BotManager) SwitchOff(w *level.World, by string) int {
+	n := 0
+	for _, b := range m.bots {
+		if b.pl != nil {
+			b.event("Called back: %s switched bots off", by)
+			m.Despawn(w, b)
+			n++
+		}
+	}
+	m.off = true
+	m.SaveSync(w)
+	log.Printf("bots: %s switched bots off (%d called back)", by, n)
+	w.BroadcastWorldMsg("\u00A77Bots are switched off")
+	w.RelayEvent("", "Bots are switched off")
+	return n
+}
+
+func (m *BotManager) SwitchOn(w *level.World, by string) {
+	m.off = false
+	m.Save(w)
+	log.Printf("bots: %s switched bots on", by)
+	w.BroadcastWorldMsg("\u00A77Bots are allowed again")
+	w.RelayEvent("", "Bots are allowed again")
+}
+
+func (m *BotManager) Off() bool { return m.off }
+
+// Stop calls one player's bot back (an admin's /bots stop <player>)
+func (m *BotManager) Stop(w *level.World, owner, by string) bool {
+	for name, b := range m.bots {
+		if strings.EqualFold(name, owner) && b.pl != nil {
+			b.event("Called back by %s", by)
+			m.Despawn(w, b)
+			m.Save(w)
+			log.Printf("bots: %s called back %s's bot", by, name)
+			return true
+		}
+	}
+	return false
+}
+
+// Out lists whose bots are out, and where
+func (m *BotManager) Out() []string {
+	var out []string
+	for name, b := range m.bots {
+		if b.pl != nil {
+			out = append(out, fmt.Sprintf("%s (%d %d %d)", name, int(b.pl.X), int(b.pl.Y), int(b.pl.Z)))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Despawn takes the bot out of the world and keeps its bag and position for next time
@@ -385,7 +448,11 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		if b.deadFor == 0 {
 			b.Death = &BotMark{X: pl.X, Y: pl.Y, Z: pl.Z, Dim: pl.Dimension, Time: time.Now().Unix()}
 			b.Stats.Deaths++
-			b.event("Died at %d %d %d. Its things are lying there.", int(pl.X), int(pl.Y), int(pl.Z))
+			why := b.hurtBy
+			if why == "" {
+				why = "hurt"
+			}
+			b.event("Died at %d %d %d (%s). Its things are lying there.", int(pl.X), int(pl.Y), int(pl.Z), why)
 			b.setTask(BotTask{})
 			b.status, b.anim = "Dead", "dead"
 		}
@@ -397,9 +464,17 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		}
 		return
 	}
-	if pl.HP < b.lastHP && m.tick-b.hurtLog > 200 {
-		b.event("Got hurt (%d/20 HP)", pl.HP)
-		b.hurtLog = m.tick
+	if pl.HP < b.lastHP {
+		if b.hurtTick != m.tick { // not hurt by a fall just now: something hit it
+			b.hurtBy = "attacked"
+			if foe := b.nearestFoe(w, 5); foe != nil {
+				b.hurtBy = "killed by a " + foe.GetName()
+			}
+		}
+		if m.tick-b.hurtLog > 200 {
+			b.event("Got hurt (%d/20 HP)", pl.HP)
+			b.hurtLog = m.tick
+		}
 	}
 	b.lastHP = pl.HP
 	if b.Task.Kind != "" {
@@ -409,6 +484,12 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 	if m.tick%20 == 0 {
 		b.eatIfHurt(w)
 		b.loadAround(w)
+	}
+	if ms := &pl.MovementState; ms.VelocityChanged || ms.UntrackVelocityIn > 0 {
+		// knockback only tells clients to push the player; a bot has no client and doesn't move, so other players
+		// would see it slide away for a few seconds and jump back
+		ms.VelocityX, ms.VelocityY, ms.VelocityZ = 0, 0, 0
+		ms.VelocityChanged, ms.UntrackVelocityIn = false, 0
 	}
 	if b.gravity(w) {
 		return
@@ -480,6 +561,7 @@ func (b *Bot) gravity(w *level.World) bool {
 	if math.Abs(pl.Y-float64(f.Y)) < 0.01 && !passable(w, f.add(0, -1, 0), pl.Dimension) {
 		if b.fall > 0 { // landed
 			if b.fall > 3.5 {
+				b.hurtBy, b.hurtTick = fmt.Sprintf("fell %d blocks", int(math.Round(b.fall))), Bots.tick
 				damagePlayer(w, pl, nil, int16(math.Ceil(b.fall-3)), "gravity")
 			}
 			b.fall = 0
@@ -524,6 +606,23 @@ func (b *Bot) eatIfHurt(w *level.World) {
 			return
 		}
 	}
+}
+
+// nearestFoe: the closest monster within r blocks
+func (b *Bot) nearestFoe(w *level.World, r float64) *entities.Mob {
+	var foe *entities.Mob
+	best := r * r
+	for _, e := range w.Entities {
+		m, ok := e.(*entities.Mob)
+		if !ok || m.GetHP() <= 0 || m.Dimension != b.pl.Dimension || !isHostile(m) {
+			continue
+		}
+		dx, dy, dz := m.X-b.pl.X, m.Y-b.pl.Y, m.Z-b.pl.Z
+		if d := dx*dx + dy*dy + dz*dz; d < best {
+			foe, best = m, d
+		}
+	}
+	return foe
 }
 
 func isHostile(m *entities.Mob) bool {
@@ -869,7 +968,7 @@ func (b *Bot) doMine(w *level.World) {
 	for len(b.bonus) > 0 {
 		p := b.bonus[0]
 		blk := w.GetBlock(p.X, byte(p.Y), p.Z, b.pl.Dimension)
-		if !blk.IsOre() || !touching(b.feet(), p) {
+		if !blk.IsOre() || !reachSafely(w, b.feet(), p, b.pl.Dimension) {
 			b.bonus = b.bonus[1:]
 			continue
 		}
@@ -903,14 +1002,14 @@ func (b *Bot) doMine(w *level.World) {
 		return
 	}
 	target := *b.target
-	if touching(b.feet(), target) {
+	if reachSafely(w, b.feet(), target, b.pl.Dimension) {
 		if b.digAt(w, target) {
 			b.target, b.path = nil, nil
 			b.wait = 12 // let the drop land and be picked up
 		}
 		return
 	}
-	switch b.walkTo(w, func(p BlockPos) bool { return touching(p, target) }, target) {
+	switch b.walkTo(w, func(p BlockPos) bool { return reachSafely(w, p, target, b.pl.Dimension) }, target) {
 	case navFailed:
 		b.failed[target]++
 		b.target = nil
@@ -1016,7 +1115,7 @@ func (b *Bot) pickTarget(w *level.World) bool {
 	sort.Slice(cands, func(i, j int) bool { return cands[i].d < cands[j].d })
 	for i := 0; i < len(cands) && i < 4; i++ {
 		c := cands[i].p
-		path, ok := findPath(w, f, dim, func(p BlockPos) bool { return touching(p, c) }, c, true, 3000)
+		path, ok := findPath(w, f, dim, func(p BlockPos) bool { return reachSafely(w, p, c, dim) }, c, true, 3000)
 		if ok {
 			b.target, b.path = &c, path
 			b.noTarget = 0
@@ -1081,7 +1180,7 @@ func (b *Bot) lookForOres(w *level.World) {
 		for _, d := range [][3]int32{{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, 1, 0}, {0, -1, 0}} {
 			p := c.add(d[0], d[1], d[2])
 			blk := w.GetBlock(p.X, byte(p.Y), p.Z, b.pl.Dimension)
-			if !blk.IsOre() || blk.TypeId == b.Task.Block || !diggable(w, p, b.pl.Dimension) {
+			if !blk.IsOre() || blk.TypeId == b.Task.Block || !diggable(w, p, b.pl.Dimension) || !reachSafely(w, f, p, b.pl.Dimension) {
 				continue
 			}
 			found := false
@@ -1340,6 +1439,7 @@ func storeInChest(c *inventory.Chest, it *inventory.Item) {
 
 type botFile struct {
 	Bots map[string]*Bot `json:"bots"`
+	Off  bool            `json:"off,omitempty"` // an admin switched bots off (/bots off)
 }
 
 func (m *BotManager) file(w *level.World) string { return filepath.Join(w.WorldDir, "bots.json") }
@@ -1352,7 +1452,7 @@ func (m *BotManager) snapshot() []byte {
 			b.Held = int(b.pl.HotbarSlot)
 		}
 	}
-	data, err := json.MarshalIndent(botFile{Bots: m.bots}, "", " ")
+	data, err := json.MarshalIndent(botFile{Bots: m.bots, Off: m.off}, "", " ")
 	for _, b := range m.bots {
 		if b.pl != nil {
 			b.Items = nil
@@ -1409,10 +1509,17 @@ func (m *BotManager) Load(w *level.World) {
 		log.Println("bots: failed to parse bots.json:", err)
 		return
 	}
+	m.off = f.Off
+	if m.off {
+		log.Println("bots: switched off (/bots on to allow them again)")
+	}
 	for owner, b := range f.Bots {
 		b.Owner = owner
 		m.bots[owner] = b
 		m.Get(owner) // fills the maps
+		if b.Spawned && m.off {
+			b.Spawned = false
+		}
 		if b.Spawned {
 			task := b.Task
 			b.Spawned = false

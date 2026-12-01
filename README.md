@@ -64,6 +64,8 @@ From the browser: start the server with `--web localhost:8080` (or `BOT_WEB_ADDR
 
 The page also has the in-game chat (with joins, leaves, deaths and Discord messages) and who's online, and you can answer from it: your message shows in game as `[web] <yourname> ...` and goes to Discord like any chat. Web messages go through the same spam limits and mutes as in game (by name and address), and commands don't work from there. A tab in the background counts unread messages in its title.
 
+Kill switch (players with the ban permission): `/bots off` calls every bot back and lets none out until `/bots on` (it stays off across restarts); `/bots stop <player>` calls one player's bot back; `/bots status` lists the bots that are out.
+
 Limits: one bot per account, one running bot per IP address, 10 bots on the server. Bots keep their chunks loaded and are saved in `saves/bots.json`; the ones that were out come back after a restart. Behind your own reverse proxy, set `BOT_WEB_TRUST_PROXY=1` so the IP limit uses `X-Forwarded-For`.
 
 ## AI Policy

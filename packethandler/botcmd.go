@@ -136,6 +136,44 @@ func handleBotCommand(w *level.World, pl *player.Player, args []string) bool {
 	return false
 }
 
+// handleBotsAdmin: the kill switch, for admins (the ban permission): /bots off | on | status | stop <player>
+func handleBotsAdmin(w *level.World, pl *player.Player, args []string) {
+	say := func(format string, a ...any) { sendDebugMessage(pl, fmt.Sprintf(format, a...)) }
+	cmd := ""
+	if len(args) > 0 {
+		cmd = strings.ToLower(args[0])
+	}
+	switch cmd {
+	case "off":
+		n := Bots.SwitchOff(w, pl.Username)
+		say("Bots are switched off (%d called back). /bots on to allow them again", n)
+	case "on":
+		Bots.SwitchOn(w, pl.Username)
+		say("Bots are allowed again")
+	case "stop":
+		if len(args) < 2 {
+			say("\u00A7c/bots stop <player>")
+			return
+		}
+		if Bots.Stop(w, args[1], pl.Username) {
+			say("Called back %s's bot", args[1])
+		} else {
+			say("\u00A7c%s has no bot out", args[1])
+		}
+	default:
+		state := "allowed"
+		if Bots.Off() {
+			state = "switched OFF"
+		}
+		out := Bots.Out()
+		say("Bots are %s. Out now: %d", state, len(out))
+		if len(out) > 0 {
+			say("%s", strings.Join(out, ", "))
+		}
+		say("/bots off | on | stop <player>")
+	}
+}
+
 // BotCommand runs one order, from chat or the web page. ip: where it came from (for the one-bot-per-address rule).
 func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (string, error) {
 	switch cmd {
@@ -411,6 +449,7 @@ type BotView struct {
 	HomeSize    int           `json:"homeSize,omitempty"`
 	Chat        []ChatLine    `json:"chat"`
 	Online      []string      `json:"online"`
+	BotsOff     bool          `json:"botsOff,omitempty"` // an admin switched bots off
 	Skin        []string      `json:"skin,omitempty"`
 	Entities    []BotEntity   `json:"entities"`
 }
@@ -447,7 +486,7 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 	v := BotView{Owner: b.Owner, Name: BotName(b.Owner), Out: b.pl != nil, Status: b.status, Anim: b.anim,
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
 	v.Skin = SkinColors(b.Owner)
-	v.Manual, v.HomeTrusted = b.Manual, b.HomeTrusted
+	v.Manual, v.HomeTrusted, v.BotsOff = b.Manual, b.HomeTrusted, Bots.off
 	v.Chat, v.Online = append([]ChatLine{}, Bots.chat...), online(w)
 	if chest := b.homeChest(w); chest != nil {
 		v.HomeSize, v.HomeItems = len(chest.Items), []BotItemView{}
@@ -495,10 +534,8 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 			v.Path = append(v.Path, b.path[:min(len(b.path), 64)]...)
 		}
 		v.Nearby = b.Nearby(w, false)
-	} else if b.Pos != nil {
-		v.X, v.Y, v.Z, v.Dim = b.Pos.X, b.Pos.Y, b.Pos.Z, b.Pos.Dim
-	} else if b.Home != nil {
-		v.X, v.Y, v.Z, v.Dim = float64(b.Home.X)+0.5, float64(b.Home.Y)+1, float64(b.Home.Z)+0.5, b.HomeDim
+	} else { // where it was last, where it died, or home
+		v.X, v.Y, v.Z, v.Dim = b.where()
 	}
 	_, _, _, dim := b.where()
 	v.Entities = nearbyEntities(w, b, cx, cz, dim)
@@ -600,6 +637,8 @@ func (b *Bot) where() (x, y, z float64, dim int32) {
 		return b.pl.X, b.pl.Y, b.pl.Z, b.pl.Dimension
 	case b.Pos != nil:
 		return b.Pos.X, b.Pos.Y, b.Pos.Z, b.Pos.Dim
+	case b.Death != nil: // it died: look at where (its things are there)
+		return b.Death.X, b.Death.Y, b.Death.Z, b.Death.Dim
 	case b.Home != nil:
 		return float64(b.Home.X) + 0.5, float64(b.Home.Y) + 1, float64(b.Home.Z) + 0.5, b.HomeDim
 	}

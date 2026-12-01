@@ -424,8 +424,10 @@ function showState() {
   const t = S.task;
   $("taskBar").hidden = t.kind !== "mine";
   if (t.kind === "mine") $("taskFill").style.width = Math.min(100, 100 * t.done / Math.max(1, t.want)) + "%";
-  $("spawnBtn").textContent = S.out ? "Call back" : "Send out";
-  $("spawnBtn").className = S.out ? "" : "go";
+  $("spawnBtn").textContent = S.out ? "Call back" : S.botsOff ? "Bots are switched off" : "Send out";
+  $("spawnBtn").className = S.out || S.botsOff ? "" : "go";
+  $("spawnBtn").disabled = !S.out && S.botsOff;
+  if (S.botsOff && !S.out) { st.textContent = "An admin switched bots off for now"; st.className = "bad"; }
   for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount", "collectBtn"]) $(id).disabled = !S.out;
   if (!(S.nearby || []).length) { $("mineBtn").disabled = true; $("mineSel").disabled = true; }
   $("comeBtn").disabled = !S.out || !S.ownerOnline;

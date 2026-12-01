@@ -132,6 +132,18 @@ func targetable(w *level.World, p BlockPos, dim int32) bool {
 	return !b.IsOre() || exposed(w, p, dim)
 }
 
+// reachSafely: from feet the bot can mine t without falling: like touching, but the block under its own feet only
+// when there's solid ground right under that (a one-block step down), never over a cave or lava
+func reachSafely(w *level.World, feet, t BlockPos, dim int32) bool {
+	if !touching(feet, t) {
+		return false
+	}
+	if t == feet.add(0, -1, 0) {
+		return solidGround(blockAt(w, t.add(0, -1, 0), dim))
+	}
+	return true
+}
+
 // touching: standing at feet, the bot can reach t without moving
 func touching(feet, t BlockPos) bool {
 	dx, dy, dz := t.X-feet.X, t.Y-feet.Y, t.Z-feet.Z
