@@ -152,6 +152,8 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		}
 		b.event("Clocked out")
 		Bots.Despawn(w, b)
+		w.BroadcastWorldMsg(fmt.Sprintf("\u00A77%s's bot clocked out", b.Owner))
+		w.RelayEvent(BotName(b.Owner), b.Owner+"'s bot clocked out")
 		Bots.Save(w)
 		return "Your bot went home for the day", nil
 	}

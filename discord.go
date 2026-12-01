@@ -209,15 +209,32 @@ func validMCName(s string) bool {
 	return true
 }
 
+// discordName: how a chat name shows on Discord, and whose head it gets. Besides players there are
+// "name (web)" (someone writing from the bot page) and "~name" (their bot), both with the owner's head.
+func discordName(name string) (display, head string, ok bool) {
+	switch {
+	case strings.HasSuffix(name, " (web)"):
+		head = strings.TrimSuffix(name, " (web)")
+		display = head + " (web)"
+	case strings.HasPrefix(name, "~"):
+		head = strings.TrimPrefix(name, "~")
+		display = head + "'s bot"
+	default:
+		head, display = name, name
+	}
+	return display, head, validMCName(head)
+}
+
 func (b *discordBridge) chatReq(m discordMsg) (discordReq, bool) {
-	if (m.name != "" && !validMCName(m.name)) || !validMCText(m.text) {
+	display, head, okName := discordName(m.name)
+	if (m.name != "" && !okName) || !validMCText(m.text) {
 		log.Printf("Not relaying invalid Discord message (name %q, text %q)", m.name, m.text)
 		return discordReq{}, false
 	}
 	if m.name == "" {
 		return b.statusReq(m.text, m.detail, 0x55FF55), true
 	}
-	avatar := "https://mc-heads.net/avatar/" + url.PathEscape(m.name) + "/64"
+	avatar := "https://mc-heads.net/avatar/" + url.PathEscape(head) + "/64"
 	switch {
 	case m.event:
 		embed := &discordgo.MessageEmbed{
@@ -235,13 +252,13 @@ func (b *discordBridge) chatReq(m discordMsg) (discordReq, bool) {
 	case b.webhookID != "":
 		return discordReq{url: discordgo.EndpointWebhookToken(b.webhookID, b.webhookToken), payload: &discordgo.WebhookParams{
 			Content:         discordMarkdownEsc.Replace(m.text),
-			Username:        m.name,
+			Username:        display,
 			AvatarURL:       avatar,
 			AllowedMentions: discordNoMentions,
 		}}, true
 	default:
 		return discordReq{url: discordgo.EndpointChannelMessages(b.chatChannel), bot: true, payload: &discordgo.MessageSend{
-			Content:         fmt.Sprintf("**%s**: %s", discordMarkdownEsc.Replace(m.name), discordMarkdownEsc.Replace(m.text)),
+			Content:         fmt.Sprintf("**%s**: %s", discordMarkdownEsc.Replace(display), discordMarkdownEsc.Replace(m.text)),
 			AllowedMentions: discordNoMentions,
 		}}, true
 	}

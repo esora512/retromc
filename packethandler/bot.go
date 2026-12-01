@@ -283,6 +283,9 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 	b.status = "Ready"
 	b.event("Spawned at %d %d %d", feet.X, feet.Y, feet.Z)
 	w.BroadcastWorldMsg(fmt.Sprintf("§7%s's bot clocked in", b.Owner))
+	if ip != "" { // not when the server starts and brings the bots back: that would flood Discord
+		w.RelayEvent(BotName(b.Owner), b.Owner+"'s bot clocked in")
+	}
 	return nil
 }
 
