@@ -126,6 +126,9 @@ type Bot struct {
 	stepping  bool
 	stepFrom  BlockPos
 	blocked   int
+	hop       *BlockPos // the next stop on a long trip
+	hopFails  int
+	deathSeen bool // a collect job has been to where it died
 
 	collected  int // bag total when a collect job started
 	nearby     []BotNearby
@@ -300,6 +303,7 @@ func (m *BotManager) Despawn(w *level.World, b *Bot) {
 func (b *Bot) clearNav() {
 	b.path, b.target, b.dig, b.bonus, b.wait = nil, nil, nil, nil, 0
 	b.stepping, b.blocked = false, 0
+	b.hop, b.hopFails, b.deathSeen = nil, 0, false
 	b.failed = map[BlockPos]int{}
 }
 
@@ -395,6 +399,7 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 
 	if m.tick%20 == 0 {
 		b.eatIfHurt(w)
+		b.loadAround(w)
 	}
 	if b.gravity(w) {
 		return
@@ -435,7 +440,7 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 			}
 		}
 		b.status = fmt.Sprintf("Walking to %d %d %d", goal.X, goal.Y, goal.Z)
-		switch b.walkTo(w, func(p BlockPos) bool {
+		switch b.walkFar(w, func(p BlockPos) bool {
 			return abs32(p.X-goal.X)+abs32(p.Z-goal.Z) <= 1 && abs32(p.Y-goal.Y) <= 1
 		}, goal) {
 		case navArrived:
@@ -652,7 +657,62 @@ func (b *Bot) bagTotal() int {
 	return n
 }
 
-// doCollect walks to the items lying around and picks them up
+// loadAround loads the chunks next to the bot (a player's client asks for them; a bot has to do it itself), so
+// what lies there, like the things it dropped when it died, is back in the world when it gets there
+func (b *Bot) loadAround(w *level.World) {
+	cx, cz := level.ChunkOf(b.pl.X), level.ChunkOf(b.pl.Z)
+	for dx := int32(-2); dx <= 2; dx++ {
+		for dz := int32(-2); dz <= 2; dz++ {
+			w.GetOrCreateChunk(cx+dx, cz+dz, b.pl.Dimension)
+		}
+	}
+}
+
+// walkFar is walkTo for any distance: far targets are reached in hops of up to 16 blocks (one long path search
+// would give up), trying a few directions when the straight way is blocked
+func (b *Bot) walkFar(w *level.World, goal func(BlockPos) bool, target BlockPos) int {
+	f := b.feet()
+	dx, dz := float64(target.X-f.X), float64(target.Z-f.Z)
+	if b.hop == nil && math.Hypot(dx, dz) <= 20 {
+		return b.walkTo(w, goal, target)
+	}
+	if b.hop == nil {
+		base := math.Atan2(dz, dx)
+		for _, turn := range []float64{0, 0.5, -0.5, 1, -1, 1.6, -1.6} {
+			for _, r := range []float64{16, 10} {
+				x := f.X + int32(math.Round(math.Cos(base+turn)*r))
+				z := f.Z + int32(math.Round(math.Sin(base+turn)*r))
+				if g, ok := groundAt(w, x, z, f.Y, b.pl.Dimension); ok && abs32(g.Y-f.Y) <= 12 {
+					b.hop = &g
+					break
+				}
+			}
+			if b.hop != nil {
+				break
+			}
+		}
+		if b.hop == nil {
+			return navFailed
+		}
+	}
+	hop := *b.hop
+	switch b.walkTo(w, func(p BlockPos) bool { return abs32(p.X-hop.X)+abs32(p.Z-hop.Z) <= 2 && abs32(p.Y-hop.Y) <= 2 }, hop) {
+	case navArrived:
+		b.hop, b.hopFails = nil, 0
+	case navFailed:
+		b.hop = nil
+		if b.hopFails++; b.hopFails > 6 {
+			b.hopFails = 0
+			return navFailed
+		}
+	}
+	return navMoving
+}
+
+const botCollectRange = 48 // how far around itself it looks for things to pick up
+
+// doCollect walks to the items lying around and picks them up: within botCollectRange blocks, and where it last
+// died (up to 160 blocks away), then clears the death mark
 func (b *Bot) doCollect(w *level.World) {
 	pl := b.pl
 	finish := func(why string) {
@@ -667,8 +727,13 @@ func (b *Bot) doCollect(w *level.World) {
 		finish(", the bag is full")
 		return
 	}
+	death := b.Death
+	if death != nil && (death.Dim != pl.Dimension || math.Hypot(death.X-pl.X, death.Z-pl.Z) > 160) {
+		death = nil
+	}
+	nearDeath := func(x, z float64) bool { return death != nil && math.Hypot(x-death.X, z-death.Z) <= 8 }
 	var best *entities.DroppedItem
-	bestD := 14.0 * 14
+	bestD := math.MaxFloat64
 	for _, e := range w.Entities {
 		d, ok := e.(*entities.DroppedItem)
 		if !ok || d.Dead || d.CollectorId != -1 || d.Dim != pl.Dimension {
@@ -676,7 +741,7 @@ func (b *Bot) doCollect(w *level.World) {
 		}
 		p := BlockPos{int32(math.Floor(d.X)), int32(math.Floor(d.Y + 0.01)), int32(math.Floor(d.Z))}
 		dx, dy, dz := d.X-pl.X, d.Y-pl.Y, d.Z-pl.Z
-		if math.Abs(dy) > 8 || b.failed[p] >= 4 {
+		if b.failed[p] >= 4 || !(math.Abs(dx) <= botCollectRange && math.Abs(dz) <= botCollectRange && math.Abs(dy) <= 16 || nearDeath(d.X, d.Z)) {
 			continue
 		}
 		if dist := dx*dx + dz*dz + dy*dy; dist < bestD {
@@ -684,12 +749,32 @@ func (b *Bot) doCollect(w *level.World) {
 		}
 	}
 	if best == nil {
+		if death != nil && !b.deathSeen { // its things may be in chunks nobody has loaded: go and look
+			spot := BlockPos{int32(math.Floor(death.X)), int32(math.Floor(death.Y + 0.01)), int32(math.Floor(death.Z))}
+			b.status = "Going back to where it died"
+			switch b.walkFar(w, func(f BlockPos) bool { return abs32(f.X-spot.X)+abs32(f.Z-spot.Z) <= 3 }, spot) {
+			case navArrived:
+				b.deathSeen, b.wait = true, 20 // the chunks are loaded now: give the items a moment to appear
+			case navFailed:
+				b.deathSeen = true
+				b.event("Couldn't find the way back to where it died")
+			}
+			return
+		}
+		if death != nil && b.deathSeen {
+			b.Death = nil
+			if b.bagTotal() > b.collected {
+				b.event("Got its things back from where it died")
+			} else {
+				b.event("Nothing left where it died (things lying around vanish after 5 minutes)")
+			}
+		}
 		finish("")
 		return
 	}
 	p := BlockPos{int32(math.Floor(best.X)), int32(math.Floor(best.Y + 0.01)), int32(math.Floor(best.Z))}
 	b.status = "Picking up " + itemName(int16(best.ItemId), best.Metadata)
-	switch b.walkTo(w, func(f BlockPos) bool { return abs32(f.X-p.X)+abs32(f.Z-p.Z) <= 1 && abs32(f.Y-p.Y) <= 1 }, p) {
+	switch b.walkFar(w, func(f BlockPos) bool { return abs32(f.X-p.X)+abs32(f.Z-p.Z) <= 1 && abs32(f.Y-p.Y) <= 1 }, p) {
 	case navArrived:
 		if best.PickupDelay <= 0 { // it can be picked up now: if that doesn't happen after a few tries, it's out of reach
 			b.failed[p]++
@@ -995,7 +1080,7 @@ func (b *Bot) doDeposit(w *level.World) {
 	}
 	b.status = "Walking home"
 	if !touching(b.feet(), home) {
-		if b.walkTo(w, func(p BlockPos) bool { return touching(p, home) }, home) == navFailed {
+		if b.walkFar(w, func(p BlockPos) bool { return touching(p, home) }, home) == navFailed {
 			b.event("Couldn't find the way home")
 			b.setTask(BotTask{})
 		}
