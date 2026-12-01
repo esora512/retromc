@@ -145,10 +145,11 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 	}
 
 	// signed: the handler runs with the caller's bot, on the game loop
+	// each endpoint counts on its own: the page polls state every second, and that must not use up the orders' budget
 	signed := func(limit int, h func(w http.ResponseWriter, r *http.Request, token string, ip string)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			ip := webClientIP(r)
-			if !botLimits.allow("api:"+ip, limit, time.Minute) {
+			if !botLimits.allow("api:"+r.URL.Path+":"+ip, limit, time.Minute) {
 				fail(w, http.StatusTooManyRequests, "slow down")
 				return
 			}
