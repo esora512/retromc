@@ -1,9 +1,11 @@
 package packethandler
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"testing"
+	"time"
 )
 
 func paint(img *image.NRGBA, x0, y0, x1, y1 int, c color.NRGBA) {
@@ -59,4 +61,61 @@ func TestSkinSprite(t *testing.T) {
 	if SkinSprite(image.NewNRGBA(image.Rect(0, 0, 32, 32))) != nil {
 		t.Error("a 32x32 image isn't a skin")
 	}
+}
+
+func TestSkinRetries(t *testing.T) {
+	defer func(f func(string) ([]string, error)) { skinFetch = f }(skinFetch)
+	steve := []string{"#111111"}
+	calls, fail := 0, true
+	skinFetch = func(string) ([]string, error) {
+		calls++
+		if fail {
+			return nil, errors.New("Mojang is busy")
+		}
+		return steve, nil
+	}
+	wait := func() { // the fetch runs in the background
+		for i := 0; i < 100; i++ {
+			skins.Lock()
+			p := skins.m["retrytest"] != nil && skins.m["retrytest"].pending
+			skins.Unlock()
+			if !p {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	SkinColors("RetryTest")
+	wait()
+	if got := SkinColors("RetryTest"); got != nil || calls != 1 {
+		t.Fatalf("after a failure: %v, %d calls (it must not ask again at once)", got, calls)
+	}
+	skins.Lock()
+	e := skins.m["retrytest"]
+	if d := time.Until(e.next); d < 50*time.Second || d > 70*time.Second {
+		t.Errorf("first retry in %s, want about a minute", d)
+	}
+	e.next = time.Now().Add(-time.Second) // a minute later...
+	skins.Unlock()
+	fail = false
+	SkinColors("RetryTest")
+	wait()
+	if got := SkinColors("RetryTest"); len(got) != 1 || calls != 2 {
+		t.Fatalf("after the retry: %v, %d calls", got, calls)
+	}
+	// a failed refresh keeps the skin it had
+	skins.Lock()
+	e.next = time.Now().Add(-time.Second)
+	skins.Unlock()
+	fail = true
+	SkinColors("RetryTest")
+	wait()
+	if got := SkinColors("RetryTest"); len(got) != 1 {
+		t.Fatalf("a failed refresh lost the skin: %v", got)
+	}
+	skins.Lock()
+	if d := time.Until(e.next); d < 50*time.Second || d > 70*time.Second || e.failed != 1 {
+		t.Errorf("after a failed refresh: retry in %s, %d failures", d, e.failed)
+	}
+	skins.Unlock()
 }

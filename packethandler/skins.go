@@ -19,8 +19,9 @@ import (
 )
 
 type skinEntry struct {
-	colors  []string // 18 "#rrggbb" ("" = see-through), rows of 3; nil: no skin (not premium, or it failed)
-	fetched time.Time
+	colors  []string  // 18 "#rrggbb" ("" = see-through), rows of 3; nil: no skin (yet)
+	next    time.Time // when to ask Mojang again
+	failed  int       // failed tries in a row
 	pending bool
 }
 
@@ -31,19 +32,23 @@ var skins = struct {
 }{m: map[string]*skinEntry{}, sem: make(chan struct{}, 2)}
 
 const (
-	skinKeep    = 12 * time.Hour
-	skinRetry   = time.Hour
-	skinMaxKeep = 1000
+	skinKeep       = 12 * time.Hour // a skin (or "no custom skin") is asked for again after this
+	skinFirstRetry = time.Minute    // after a failed try (timeout, Mojang busy...): 1, 2, 4... minutes
+	skinMaxRetry   = 30 * time.Minute
+	skinMaxKeep    = 1000
 )
 
+var skinFetch = fetchSkin // tests swap it
+
 // SkinColors gives the sprite colours of a player's skin, or nil while it's being fetched or when there's none.
-// It never waits: a missing skin is fetched in the background.
+// It never waits: a missing skin is fetched in the background. A failed try keeps what was there and is tried
+// again soon; only a real answer ("this is the skin", "no custom skin") is kept for long.
 func SkinColors(name string) []string {
 	key := strings.ToLower(name)
 	skins.Lock()
 	defer skins.Unlock()
 	e := skins.m[key]
-	if e != nil && (e.pending || time.Since(e.fetched) < skinKeep && (e.colors != nil || time.Since(e.fetched) < skinRetry)) {
+	if e != nil && (e.pending || time.Now().Before(e.next)) {
 		return e.colors
 	}
 	if len(skins.m) >= skinMaxKeep {
@@ -56,14 +61,19 @@ func SkinColors(name string) []string {
 	e.pending = true
 	go func() {
 		skins.sem <- struct{}{}
-		colors, err := fetchSkin(name)
+		colors, err := skinFetch(name)
 		<-skins.sem
-		if err != nil {
-			log.Printf("skin of %s: %v", name, err)
-		}
 		skins.Lock()
-		e.colors, e.fetched, e.pending = colors, time.Now(), false
-		skins.Unlock()
+		defer skins.Unlock()
+		e.pending = false
+		if err != nil {
+			e.failed++
+			wait := min(skinFirstRetry<<(e.failed-1), skinMaxRetry)
+			e.next = time.Now().Add(wait)
+			log.Printf("skin of %s: %v (trying again in %s)", name, err, wait)
+			return
+		}
+		e.colors, e.failed, e.next = colors, 0, time.Now().Add(skinKeep)
 	}()
 	return e.colors
 }
@@ -86,7 +96,11 @@ func getJSON(u string, v any) (bool, error) {
 // fetchSkin: name -> uuid -> profile -> skin png -> sprite colours. nil, nil: not a premium name.
 func fetchSkin(name string) ([]string, error) {
 	var id struct{ Id string }
-	if ok, err := getJSON("https://api.mojang.com/users/profiles/minecraft/"+url.PathEscape(name), &id); !ok || err != nil {
+	ok, err := getJSON("https://api.mojang.com/users/profiles/minecraft/"+url.PathEscape(name), &id)
+	if err != nil { // the old address had trouble: ask the newer one
+		ok, err = getJSON("https://api.minecraftservices.com/minecraft/profile/lookup/name/"+url.PathEscape(name), &id)
+	}
+	if !ok || err != nil {
 		return nil, err
 	}
 	var profile struct {
