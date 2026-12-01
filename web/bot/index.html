@@ -113,6 +113,14 @@
   .slot .dur { position: absolute; left: 12%; right: 12%; bottom: 6%; height: calc(2 * var(--u)); background: #000; }
   .slot .dur i { display: block; height: 50%; }
   .hotgap { grid-column: 1 / -1; height: calc(4 * var(--u)); }
+  .bagHead { display: flex; align-items: center; gap: calc(4 * var(--u)); margin-bottom: calc(3 * var(--u)); }
+  .bagHead h2 { flex: 1; margin: 0; }
+  .slot.picked { outline: calc(2 * var(--u)) solid var(--gold); outline-offset: calc(-2 * var(--u)); }
+  .slot.over { background: #a8a8a8; }
+  .slot[draggable="true"] { cursor: grab; }
+  #slotMenu { margin-top: calc(4 * var(--u)); align-items: center; }
+  #slotName { flex: 2 1 100%; }
+  #bagHint { margin-top: calc(3 * var(--u)); }
 
   #tiles { display: grid; grid-template-columns: 1fr 1fr; gap: calc(3 * var(--u)); }
   .tile { display: grid; gap: var(--u); }
@@ -182,14 +190,20 @@
       <div class="row">
         <button id="comeBtn">Come to me</button>
         <button id="homeBtn">Unload at home</button>
+        <button id="collectBtn" title="Pick up items lying around (its own after dying, tools you threw it...)">Collect items</button>
       </div>
       <p class="dim">Click the map to walk somewhere, or click a chest to make it home.</p>
       <p id="msg"></p>
     </section>
 
     <section class="panel">
-      <h2>Bag</h2>
+      <div class="bagHead"><h2>Bag</h2><button id="autoBtn" title="Let it pick the best tool for each block">Auto tools: on</button></div>
       <div id="bag"></div>
+      <div id="slotMenu" class="row" hidden>
+        <span id="slotName" class="dim"></span>
+        <button id="holdBtn" class="go">Hold</button><button id="moveBtn">Move</button><button id="dropBtn" class="stop">Drop</button>
+      </div>
+      <p class="dim" id="bagHint">Click a slot to hold, move or drop it. Drag to rearrange.</p>
     </section>
 
     <section class="panel">
@@ -323,6 +337,8 @@ $("spawnBtn").onclick = () => order(S && S.out ? "despawn" : "spawn");
 $("stopBtn").onclick = () => order("stop");
 $("comeBtn").onclick = () => order("come");
 $("homeBtn").onclick = () => order("deposit");
+$("collectBtn").onclick = () => order("collect");
+$("autoBtn").onclick = () => order("autotool", [S && S.manual ? "on" : "off"]);
 $("mineBtn").onclick = () => order("mine", [$("mineSel").value.replace(/ /g, "_"), String($("mineCount").value || 64)]);
 
 const DIMS = { 0: "Overworld", "-1": "Nether", 1: "Sky" };
@@ -340,7 +356,7 @@ function showState() {
   if (t.kind === "mine") $("taskFill").style.width = Math.min(100, 100 * t.done / Math.max(1, t.want)) + "%";
   $("spawnBtn").textContent = S.out ? "Call back" : "Send out";
   $("spawnBtn").className = S.out ? "" : "go";
-  for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount"]) $(id).disabled = !S.out;
+  for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount", "collectBtn"]) $(id).disabled = !S.out;
   if (!(S.nearby || []).length) { $("mineBtn").disabled = true; $("mineSel").disabled = true; }
   $("comeBtn").disabled = !S.out || !S.ownerOnline;
   $("comeBtn").title = S.ownerOnline ? "" : "You need to be in the game";
@@ -440,6 +456,11 @@ function iconCanvas(id, meta) {
   if (t) { shape = SHAPES[t[0]]; mat = MAT[t[1]]; }
   else if (it) { shape = ITEMSHAPES[it[1]]; mat = it[0]; if (id === 351 && meta !== 4) mat = [180, 180, 180]; }
   else { shape = ["mmmmmmmm","m000000m","m00mm00m","m0000m0m","m000m00m","m000000m","m000m00m","mmmmmmmm"]; mat = [170,170,170]; }
+  // a dark outline first (like the game's item icons), so a grey stone head still shows on a grey slot
+  const filled = (x, y) => y >= 0 && y < 8 && x >= 0 && x < 8 && shape[y][x] !== "0";
+  g.fillStyle = "#1e1b1b";
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++)
+    if (!filled(x, y) && (filled(x - 1, y) || filled(x + 1, y) || filled(x, y - 1) || filled(x, y + 1))) g.fillRect(x * 2, y * 2, 2, 2);
   shape.forEach((row, y) => [...row].forEach((ch, x) => {
     const col = ch === "m" ? mat : ch === "x" ? shadeC(mat, .65) : ch === "h" ? [104,78,44] : ch === "w" ? [240,240,230] : null;
     if (col) { g.fillStyle = css(col); g.fillRect(x * 2, y * 2, 2, 2); }
@@ -456,31 +477,66 @@ function icon(id, meta) {
   return c;
 }
 
-let bagKey = "";
+let bagKey = "", picked = null, moving = null;   // picked: the slot the menu is for; moving: waiting for a target
+function pickSlot(i) {
+  if (moving !== null) {                         // "Move": this click is the target
+    const from = moving; moving = null;
+    if (from !== i) order("swap", [String(from), String(i)]);
+    picked = null; bagKey = ""; showBag(); return;
+  }
+  const it = S.items.find(x => x.slot === i);
+  picked = it && picked !== i ? i : null;
+  bagKey = ""; showBag();
+}
+$("holdBtn").onclick = () => { if (picked !== null) order("hold", [String(picked)]); picked = null; bagKey = ""; showBag(); };
+$("dropBtn").onclick = () => { if (picked !== null) order("drop", [String(picked)]); picked = null; bagKey = ""; showBag(); };
+$("moveBtn").onclick = () => { moving = picked; bagKey = ""; showBag(); };
 function showBag() {
-  const key = JSON.stringify([S.items, S.held]);
+  const key = JSON.stringify([S.items, S.held, S.out, picked, moving, S.manual]);
   if (key === bagKey) return;
   bagKey = key;
+  $("autoBtn").textContent = "Auto tools: " + (S.manual ? "off" : "on");
+  $("autoBtn").setAttribute("aria-pressed", S.manual ? "false" : "true");
+  $("autoBtn").disabled = !S.out;
   const bag = $("bag"); bag.innerHTML = "";
   const bySlot = new Map(S.items.map(it => [it.slot, it]));
   const slot = i => {
     const d = document.createElement("div"); d.className = "slot";
     const it = bySlot.get(i);
     if (i === S.held && S.out) d.classList.add("held");
+    if (i === picked || i === moving) d.classList.add("picked");
     if (it) {
       d.appendChild(icon(it.id, it.meta));
-      d.title = it.name + (it.maxDur ? ` (${it.maxDur - it.meta}/${it.maxDur})` : "");
+      d.title = it.name + (it.maxDur ? ` (${it.maxDur - it.meta}/${it.maxDur})` : "") + (i === S.held ? " - in its hand" : "");
       if (it.count > 1) { const b = document.createElement("b"); b.textContent = it.count; d.appendChild(b); }
       if (it.maxDur && it.meta > 0) {
         const left = 1 - it.meta / it.maxDur, dur = document.createElement("div"); dur.className = "dur";
         dur.innerHTML = `<i style="width:${left * 100}%;background:hsl(${left * 120},90%,50%)"></i>`; d.appendChild(dur);
       }
     }
+    if (S.out) {
+      d.onclick = () => pickSlot(i);
+      if (it) {
+        d.draggable = true;
+        d.ondragstart = e => { e.dataTransfer.setData("text/plain", String(i)); e.dataTransfer.effectAllowed = "move"; };
+      }
+      d.ondragover = e => { e.preventDefault(); d.classList.add("over"); };
+      d.ondragleave = () => d.classList.remove("over");
+      d.ondrop = e => {
+        e.preventDefault(); d.classList.remove("over");
+        const from = +e.dataTransfer.getData("text/plain");
+        if (from && from !== i) order("swap", [String(from), String(i)]);
+      };
+    }
     bag.appendChild(d);
   };
   for (let i = 9; i <= 35; i++) slot(i);
   const gap = document.createElement("div"); gap.className = "hotgap"; bag.appendChild(gap);
   for (let i = 36; i <= 44; i++) slot(i);
+  const it = picked !== null && bySlot.get(picked);
+  $("slotMenu").hidden = !it || moving !== null;
+  if (it) $("slotName").textContent = it.name + (picked === S.held ? " (in its hand)" : "");
+  $("bagHint").textContent = moving !== null ? "Now click where it should go." : S.out ? "Click a slot to hold, move or drop it. Drag to rearrange." : "Send it out to change its bag.";
 }
 
 function showStats() {

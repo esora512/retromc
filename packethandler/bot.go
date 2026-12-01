@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/leNicDev/retromc/constants"
+	"github.com/leNicDev/retromc/crafting"
 	"github.com/leNicDev/retromc/entities"
 	"github.com/leNicDev/retromc/inventory"
 	"github.com/leNicDev/retromc/level"
@@ -102,6 +103,8 @@ type Bot struct {
 	Spawned bool             `json:"spawned"`
 	Tokens  []string         `json:"tokens,omitempty"` // sha256 of the browser sessions' tokens
 	Task    BotTask          `json:"task"`
+	Manual  bool             `json:"manual,omitempty"` // the owner chose what it holds: don't swap tools
+	Held    int              `json:"held,omitempty"`   // the hotbar slot (36-44) in its hand
 
 	pl        *player.Player
 	spawnIP   string
@@ -124,6 +127,7 @@ type Bot struct {
 	stepFrom  BlockPos
 	blocked   int
 
+	collected  int // bag total when a collect job started
 	nearby     []BotNearby
 	nearbyTick int64
 	nearbyFrom BlockPos
@@ -256,6 +260,9 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 		copy(pl.Inventory.Items, b.Items)
 	}
 	b.Items = nil
+	if b.Held >= inventory.HotbarStart && b.Held <= inventory.HotbarEnd {
+		pl.HotbarSlot = int16(b.Held)
+	}
 	b.pl = pl
 	b.place(float64(feet.X)+0.5, float64(feet.Y), float64(feet.Z)+0.5)
 	w.AddPlayer(pl)
@@ -278,6 +285,7 @@ func (m *BotManager) Despawn(w *level.World, b *Bot) {
 	}
 	b.Items = append([]inventory.Item(nil), pl.Inventory.Items...)
 	b.Pos = &BotMark{X: pl.X, Y: pl.Y, Z: pl.Z, Dim: pl.Dimension}
+	b.Held = int(pl.HotbarSlot)
 	w.BroadcastPacket(packets.NewEntityDespawnPacket(pl.GetEntityId()))
 	w.RemovePlayer(pl)
 	if m.tracker != nil {
@@ -441,6 +449,8 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		}
 	case "deposit":
 		b.doDeposit(w)
+	case "collect":
+		b.doCollect(w)
 	}
 }
 
@@ -509,6 +519,12 @@ func isHostile(m *entities.Mob) bool {
 }
 
 // fight hits the closest monster that's after the bot, with the best weapon it has
+// toolHelps: the item is the right kind of tool for the block (it digs faster, or it's what gets the drop)
+func toolHelps(block byte, it inventory.Item) bool {
+	kind, _ := toolOf(it.TypeId)
+	return kind == "pickaxe" && pickaxeBlocks[block] || kind == "shovel" && shovelBlocks[block] || kind == "axe" && axeBlocks[block]
+}
+
 func (b *Bot) fight(w *level.World) bool {
 	pl := b.pl
 	var foe *entities.Mob
@@ -540,25 +556,147 @@ func (b *Bot) fight(w *level.World) bool {
 	return true
 }
 
-// equip moves the item scoring highest into the held slot (score <= 0: leave the hand as it is)
+// equip takes the item scoring highest in hand (score <= 0: leave the hand as it is), the way a player would:
+// scroll to it on the hotbar, or swap it into the held slot from the rest of the bag. Not when the owner chose.
 func (b *Bot) equip(w *level.World, score func(inventory.Item) float64) {
+	if b.Manual {
+		return
+	}
 	pl := b.pl
 	inv := pl.Inventory.Items
-	bestSlot, bestScore := int(pl.HotbarSlot), score(inv[pl.HotbarSlot])
-	if inv[pl.HotbarSlot].TypeId == -1 {
-		bestScore = 0
-	}
+	held := int(pl.HotbarSlot)
+	bestSlot, bestScore := held, score(inv[held])
 	for i := inventory.MainInventoryStart; i <= inventory.HotbarEnd; i++ {
-		if inv[i].TypeId == -1 {
-			continue
+		if inv[i].TypeId == -1 && i < inventory.HotbarStart {
+			continue // an empty hotbar slot counts: it's a free hand
 		}
 		if s := score(inv[i]); s > bestScore {
 			bestSlot, bestScore = i, s
 		}
 	}
-	if bestSlot != int(pl.HotbarSlot) {
-		inv[bestSlot], inv[pl.HotbarSlot] = inv[pl.HotbarSlot], inv[bestSlot]
+	if bestSlot == held {
+		return
+	}
+	if bestSlot >= inventory.HotbarStart {
+		pl.HotbarSlot = int16(bestSlot)
+	} else {
+		inv[bestSlot], inv[held] = inv[held], inv[bestSlot]
+	}
+	sendEquipmentChangeForHotbarSlot(w, pl)
+}
+
+// Hold puts the item in a slot (9-44) in the bot's hand and stops it from changing tools by itself
+func (b *Bot) Hold(w *level.World, slot int) error {
+	pl := b.pl
+	if slot < inventory.MainInventoryStart || slot > inventory.HotbarEnd {
+		return fmt.Errorf("no such slot")
+	}
+	if slot >= inventory.HotbarStart {
+		pl.HotbarSlot = int16(slot)
+	} else {
+		inv := pl.Inventory.Items
+		inv[slot], inv[pl.HotbarSlot] = inv[pl.HotbarSlot], inv[slot]
+	}
+	b.Manual, b.dig = true, nil
+	sendEquipmentChangeForHotbarSlot(w, pl)
+	it := pl.Inventory.Items[pl.HotbarSlot]
+	if it.TypeId == -1 {
+		b.event("Now working bare-handed (auto tools off)")
+	} else {
+		b.event("Now holding %s (auto tools off)", itemName(it.TypeId, it.Metadata))
+	}
+	return nil
+}
+
+// Swap exchanges two slots of the bag (9-44)
+func (b *Bot) Swap(w *level.World, a, c int) error {
+	if a < inventory.MainInventoryStart || a > inventory.HotbarEnd || c < inventory.MainInventoryStart || c > inventory.HotbarEnd {
+		return fmt.Errorf("no such slot")
+	}
+	inv := b.pl.Inventory.Items
+	inv[a], inv[c] = inv[c], inv[a]
+	if held := int(b.pl.HotbarSlot); a == held || c == held {
+		b.dig = nil
+		sendEquipmentChangeForHotbarSlot(w, b.pl)
+	}
+	return nil
+}
+
+// Drop throws a stack out in front of the bot; it leaves it alone for a while so it doesn't pick it straight back up
+func (b *Bot) Drop(w *level.World, slot int) error {
+	pl := b.pl
+	if slot < inventory.MainInventoryStart || slot > inventory.HotbarEnd || pl.Inventory.Items[slot].TypeId == -1 {
+		return fmt.Errorf("nothing there")
+	}
+	it := pl.Inventory.Items[slot]
+	pl.Inventory.Items[slot] = inventory.EmptyItem()
+	yaw := float64(pl.Yaw) * math.Pi / 180
+	vx, vz := -math.Sin(yaw)*0.4, math.Cos(yaw)*0.4
+	CreateDroppedItem(w, pl.X, pl.Y+1.3, pl.Z, int32(it.TypeId), it.Count, it.Metadata, vx, 0.2, vz, 200, pl.Dimension)
+	pl.MovementState.ArmSwing = true
+	if slot == int(pl.HotbarSlot) {
+		b.dig = nil
 		sendEquipmentChangeForHotbarSlot(w, pl)
+	}
+	b.event("Threw out %d %s", it.Count, itemName(it.TypeId, it.Metadata))
+	return nil
+}
+
+func (b *Bot) bagTotal() int {
+	n := 0
+	for i := inventory.MainInventoryStart; i <= inventory.HotbarEnd; i++ {
+		if it := b.pl.Inventory.Items[i]; it.TypeId != -1 {
+			n += int(it.Count)
+		}
+	}
+	return n
+}
+
+// doCollect walks to the items lying around and picks them up
+func (b *Bot) doCollect(w *level.World) {
+	pl := b.pl
+	finish := func(why string) {
+		if n := b.bagTotal() - b.collected; n > 0 {
+			b.event("Picked up %d items%s", n, why)
+		} else {
+			b.event("Nothing to pick up%s", why)
+		}
+		b.setTask(BotTask{})
+	}
+	if b.invFull() {
+		finish(", the bag is full")
+		return
+	}
+	var best *entities.DroppedItem
+	bestD := 14.0 * 14
+	for _, e := range w.Entities {
+		d, ok := e.(*entities.DroppedItem)
+		if !ok || d.Dead || d.CollectorId != -1 || d.Dim != pl.Dimension {
+			continue
+		}
+		p := BlockPos{int32(math.Floor(d.X)), int32(math.Floor(d.Y + 0.01)), int32(math.Floor(d.Z))}
+		dx, dy, dz := d.X-pl.X, d.Y-pl.Y, d.Z-pl.Z
+		if math.Abs(dy) > 8 || b.failed[p] >= 4 {
+			continue
+		}
+		if dist := dx*dx + dz*dz + dy*dy; dist < bestD {
+			best, bestD = d, dist
+		}
+	}
+	if best == nil {
+		finish("")
+		return
+	}
+	p := BlockPos{int32(math.Floor(best.X)), int32(math.Floor(best.Y + 0.01)), int32(math.Floor(best.Z))}
+	b.status = "Picking up " + itemName(int16(best.ItemId), best.Metadata)
+	switch b.walkTo(w, func(f BlockPos) bool { return abs32(f.X-p.X)+abs32(f.Z-p.Z) <= 1 && abs32(f.Y-p.Y) <= 1 }, p) {
+	case navArrived:
+		if best.PickupDelay <= 0 { // it can be picked up now: if that doesn't happen after a few tries, it's out of reach
+			b.failed[p]++
+		}
+		b.wait = 10
+	case navFailed:
+		b.failed[p] += 4
 	}
 }
 
@@ -598,7 +736,12 @@ func (b *Bot) doMine(w *level.World) {
 	}
 	b.status = fmt.Sprintf("Mining %s (%d/%d)", name, t.Done, t.Want)
 	if !b.canHarvest(t.Block) {
-		b.event("It needs a better pickaxe to get anything out of %s. Hand it one with /bot give", name)
+		if b.Manual {
+			held := b.pl.Inventory.Items[b.pl.HotbarSlot]
+			b.event("What it holds (%s) gets nothing out of %s. Hold a better pickaxe or turn auto tools on", itemName(held.TypeId, held.Metadata), name)
+		} else {
+			b.event("It needs a better pickaxe to get anything out of %s. Hand it one with /bot give", name)
+		}
 		b.setTask(BotTask{})
 		return
 	}
@@ -655,10 +798,13 @@ func (b *Bot) doMine(w *level.World) {
 	}
 }
 
-// canHarvest: something in the bag (or a bare hand) gets drops out of the block
+// canHarvest: something in the bag (or a bare hand) gets drops out of the block; in manual mode, what it holds
 func (b *Bot) canHarvest(block byte) bool {
 	if canHarvest(block, inventory.EmptyItem()) {
 		return true
+	}
+	if b.Manual {
+		return canHarvest(block, b.pl.Inventory.Items[b.pl.HotbarSlot])
 	}
 	for i := inventory.MainInventoryStart; i <= inventory.HotbarEnd; i++ {
 		if it := b.pl.Inventory.Items[i]; it.TypeId != -1 && canHarvest(block, it) {
@@ -772,7 +918,13 @@ func (b *Bot) digAt(w *level.World, p BlockPos) bool {
 		return true
 	}
 	if b.dig == nil || b.dig.Pos != p || b.dig.Block != blk.TypeId {
-		b.equip(w, func(it inventory.Item) float64 { return 1000 / float64(digTicks(blk.TypeId, it)) })
+		b.equip(w, func(it inventory.Item) float64 {
+			s := 1000 / float64(digTicks(blk.TypeId, it))
+			if crafting.HasDurability(it.TypeId) && !toolHelps(blk.TypeId, it) {
+				s -= 0.5 // a tool that doesn't help here would only wear out: a free hand does as well
+			}
+			return s
+		})
 		b.dig = &botDig{Pos: p, Block: blk.TypeId, Need: digTicks(blk.TypeId, pl.Inventory.Items[pl.HotbarSlot])}
 	}
 	b.lookAt(float64(p.X)+0.5, float64(p.Y)+0.5, float64(p.Z)+0.5)
@@ -945,6 +1097,7 @@ func (m *BotManager) snapshot() []byte {
 		if b.pl != nil {
 			b.Items = append([]inventory.Item(nil), b.pl.Inventory.Items...)
 			b.Pos = &BotMark{X: b.pl.X, Y: b.pl.Y, Z: b.pl.Z, Dim: b.pl.Dimension}
+			b.Held = int(b.pl.HotbarSlot)
 		}
 	}
 	data, err := json.MarshalIndent(botFile{Bots: m.bots}, "", " ")

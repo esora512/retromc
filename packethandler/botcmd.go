@@ -24,6 +24,8 @@ var botHelp = []string{
 	"/bot come - walk to you    /bot home - the chest next to you is home",
 	"/bot deposit - empty the bag into the home chest",
 	"/bot give - hand it what you hold    /bot take - get its bag",
+	"/bot hold <1-9> - which hotbar slot it holds    /bot autotool on|off",
+	"/bot collect - pick up items lying around",
 	"/bot status    /bot link - a code for the web page",
 }
 
@@ -114,6 +116,14 @@ func handleBotCommand(w *level.World, pl *player.Player, args []string) bool {
 		var extra []string
 		if len(args) > 1 {
 			extra = args[1:]
+		}
+		if strings.ToLower(args[0]) == "hold" && len(extra) == 1 {
+			if n, err := strconv.Atoi(extra[0]); err == nil && n >= 1 && n <= 9 {
+				extra = []string{strconv.Itoa(inventory.HotbarStart - 1 + n)}
+			} else {
+				say("\u00A7c/bot hold <1-9>: the hotbar slot")
+				return false
+			}
 		}
 		msg, err := BotCommand(w, b, strings.ToLower(args[0]), extra, remoteIP(pl.Connection))
 		if err != nil {
@@ -229,6 +239,41 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		b.Home, b.HomeDim = &home, b.pl.Dimension
 		b.event("New home chest at %d %d %d", home.X, home.Y, home.Z)
 		return "Home set", nil
+	case "hold", "swap", "drop":
+		var slots []int
+		for _, a := range args {
+			n, err := strconv.Atoi(a)
+			if err != nil {
+				return "", fmt.Errorf("slots are numbers")
+			}
+			slots = append(slots, n)
+		}
+		need := map[string]int{"hold": 1, "swap": 2, "drop": 1}[cmd]
+		if len(slots) != need {
+			return "", fmt.Errorf("%s needs %d slot(s)", cmd, need)
+		}
+		switch cmd {
+		case "hold":
+			return "Holding it", b.Hold(w, slots[0])
+		case "swap":
+			return "Moved", b.Swap(w, slots[0], slots[1])
+		default:
+			return "Thrown out", b.Drop(w, slots[0])
+		}
+	case "autotool":
+		on := len(args) == 0 || args[0] == "on"
+		b.Manual = !on
+		if on {
+			b.event("Auto tools on: it picks the best tool for each block")
+			return "Auto tools on", nil
+		}
+		b.event("Auto tools off: it keeps what it holds")
+		return "Auto tools off", nil
+	case "collect":
+		b.setTask(BotTask{Kind: "collect"})
+		b.collected = b.bagTotal()
+		b.event("Picking up what's lying around")
+		return "Picking things up", nil
 	case "deposit":
 		if b.Home == nil {
 			return "", fmt.Errorf("set a home chest first (/bot home next to a chest)")
@@ -309,6 +354,7 @@ type BotView struct {
 	Tick     int64         `json:"tick"`
 	Mineable []string      `json:"mineable"`
 	Nearby   []BotNearby   `json:"nearby"`
+	Manual   bool          `json:"manual"`
 	Skin     []string      `json:"skin,omitempty"`
 	Entities []BotEntity   `json:"entities"`
 }
@@ -337,6 +383,7 @@ func (b *Bot) View(w *level.World) BotView {
 	v := BotView{Owner: b.Owner, Name: BotName(b.Owner), Out: b.pl != nil, Status: b.status, Anim: b.anim,
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
 	v.Skin = SkinColors(b.Owner)
+	v.Manual = b.Manual
 	if v.Nearby == nil {
 		v.Nearby = []BotNearby{}
 	}
