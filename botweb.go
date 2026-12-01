@@ -225,12 +225,19 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 	}))
 
 	mux.HandleFunc("/bot/api/state", signed(600, func(w http.ResponseWriter, r *http.Request, token, ip string) {
+		// the page says where its camera is (?x=&z=), so it gets the players and bots it can see on its map
+		cx, errX := strconv.ParseFloat(r.URL.Query().Get("x"), 64)
+		cz, errZ := strconv.ParseFloat(r.URL.Query().Get("z"), 64)
+		centred := errX == nil && errZ == nil && !math.IsNaN(cx) && !math.IsNaN(cz) && !math.IsInf(cx, 0) && !math.IsInf(cz, 0)
 		v, err := onWorld(world, func() *packethandler.BotView {
 			b := packethandler.Bots.BySession(token)
 			if b == nil {
 				return nil
 			}
 			view := b.View(world)
+			if centred {
+				view = b.ViewAt(world, cx, cz)
+			}
 			return &view
 		})
 		switch {

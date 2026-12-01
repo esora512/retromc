@@ -435,7 +435,15 @@ type BotEntity struct {
 	Skin []string `json:"skin,omitempty"`
 }
 
+// View is what the page shows, with the players, bots, mobs and items around the bot
 func (b *Bot) View(w *level.World) BotView {
+	x, _, z, _ := b.where()
+	return b.ViewAt(w, x, z)
+}
+
+// ViewAt is View with what's around (x, z) instead: the page's camera, which may be looking elsewhere on the map
+// (it's kept near the bot, like the map area)
+func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 	v := BotView{Owner: b.Owner, Name: BotName(b.Owner), Out: b.pl != nil, Status: b.status, Anim: b.anim,
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
 	v.Skin = SkinColors(b.Owner)
@@ -486,13 +494,14 @@ func (b *Bot) View(w *level.World) BotView {
 		if len(b.path) > 0 {
 			v.Path = append(v.Path, b.path[:min(len(b.path), 64)]...)
 		}
-		v.Entities = nearbyEntities(w, b, pl.X, pl.Z, pl.Dimension)
 		v.Nearby = b.Nearby(w, false)
 	} else if b.Pos != nil {
 		v.X, v.Y, v.Z, v.Dim = b.Pos.X, b.Pos.Y, b.Pos.Z, b.Pos.Dim
 	} else if b.Home != nil {
 		v.X, v.Y, v.Z, v.Dim = float64(b.Home.X)+0.5, float64(b.Home.Y)+1, float64(b.Home.Z)+0.5, b.HomeDim
 	}
+	_, _, _, dim := b.where()
+	v.Entities = nearbyEntities(w, b, cx, cz, dim)
 	for i, it := range items {
 		if it.TypeId == -1 || i < inventory.MainInventoryStart {
 			continue
@@ -506,20 +515,26 @@ func (b *Bot) View(w *level.World) BotView {
 	return v
 }
 
+// nearbyEntities: what's in the map box around (x, z) (clamped near the bot, like the map area). Players and bots
+// always make it; mobs and dropped items are capped, nearest first, so a pile of drops can't push anyone out.
 func nearbyEntities(w *level.World, b *Bot, x, z float64, dim int32) []BotEntity {
-	out := []BotEntity{}
+	bx, _, bz, _ := b.where()
+	if d := math.Hypot(x-bx, z-bz); d > botMapReach {
+		x, z = bx+(x-bx)*botMapReach/d, bz+(z-bz)*botMapReach/d
+	}
+	var people, mobs, items []BotEntity
 	for _, e := range w.Entities {
 		if e.GetDim() != dim {
 			continue
 		}
 		ex, ey, ez := e.GetPosition()
-		if math.Abs(ex-x) > 32 || math.Abs(ez-z) > 32 {
+		if math.Abs(ex-x) > botAreaRadius+4 || math.Abs(ez-z) > botAreaRadius+4 {
 			continue
 		}
 		be := BotEntity{X: ex, Y: ey, Z: ez, Id: e.GetEntityId()}
 		switch t := e.(type) {
 		case *player.Player:
-			if !t.LoggedIn || t == b.pl || t.HP <= 0 {
+			if !t.LoggedIn || t == b.pl || t.HP <= 0 || t.AuthPending {
 				continue
 			}
 			be.Kind, be.Name = "player", t.Username
@@ -528,22 +543,32 @@ func nearbyEntities(w *level.World, b *Bot, x, z float64, dim int32) []BotEntity
 			} else {
 				be.Skin = SkinColors(t.Username)
 			}
+			people = append(people, be)
 		case *entities.Mob:
 			if t.GetHP() <= 0 {
 				continue
 			}
 			be.Kind, be.Name = "mob", strings.ToLower(t.GetName())
+			mobs = append(mobs, be)
 		case *entities.DroppedItem:
+			if t.Dead || t.CollectorId != -1 {
+				continue
+			}
 			be.Kind, be.Item = "item", t.ItemId
-		default:
-			continue
-		}
-		out = append(out, be)
-		if len(out) >= 120 {
-			break
+			items = append(items, be)
 		}
 	}
+	nearest := func(list []BotEntity, keep int) []BotEntity {
+		sort.Slice(list, func(i, j int) bool {
+			return math.Hypot(list[i].X-x, list[i].Z-z) < math.Hypot(list[j].X-x, list[j].Z-z)
+		})
+		return list[:min(len(list), keep)]
+	}
+	out := append(append(nearest(people, 50), nearest(mobs, 60)...), nearest(items, 80)...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Id < out[j].Id })
+	if out == nil {
+		out = []BotEntity{}
+	}
 	return out
 }
 

@@ -335,7 +335,7 @@ const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.str
 
 async function pollState() {
   try {
-    const s = await api("state");
+    const s = await api(cam ? `state?x=${cam.x.toFixed(1)}&z=${cam.z.toFixed(1)}` : "state");   // what's around the camera
     S = s;
     showState();
     const moved = !A || Math.abs(S.y - areaFor[1]) > 8;
