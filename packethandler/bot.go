@@ -130,6 +130,7 @@ type Bot struct {
 	stepping  bool
 	stepFrom  BlockPos
 	blocked   int
+	toSpawn   bool   // the owner killed it to bring it back at the world spawn
 	hurtBy    string // what hurt it last ("fell 25 blocks", "killed by a Zombie"), for the death message
 	hurtTick  int64
 	hop       *BlockPos // the next stop on a long trip
@@ -249,6 +250,7 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 	}
 	x, y, z, dim := float64(player.SpawnX)+0.5, float64(player.SpawnY), float64(player.SpawnZ)+0.5, int32(0)
 	switch owner, ok := w.GetPlayerByUsername(b.Owner); {
+	case b.toSpawn: // brought back at the world spawn (the owner's "respawn")
 	case ok && owner.LoggedIn && !owner.IsBot && owner.HP > 0:
 		x, y, z, dim = owner.X, owner.Y, owner.Z, owner.Dimension
 	case b.Pos != nil:
@@ -293,6 +295,21 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 	if ip != "" { // not when the server starts and brings the bots back: that would flood Discord
 		w.RelayEvent(BotName(b.Owner), b.Owner+"'s bot clocked in")
 	}
+	return nil
+}
+
+// Respawn: the owner's way out when the bot is stuck. It dies where it is (dropping what it carries there, like any
+// death, so this can't carry a bag anywhere) and comes back at the world spawn.
+func (m *BotManager) Respawn(w *level.World, b *Bot) error {
+	pl := b.pl
+	if pl == nil || pl.HP <= 0 {
+		return errors.New("your bot isn't out")
+	}
+	b.hurtBy, b.toSpawn = "sent back to spawn", true
+	pl.SetHP(0)
+	killPlayer(w, pl)
+	w.BroadcastWorldMsg(fmt.Sprintf("\u00A77%s's bot was sent back to spawn", b.Owner))
+	w.RelayEvent(BotName(b.Owner), b.Owner+"'s bot was sent back to spawn")
 	return nil
 }
 
@@ -461,6 +478,15 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 			m.Despawn(w, b)
 			b.Items, b.Pos = nil, nil // the bag is on the ground where it died
 			b.status = "Dead"
+			if b.toSpawn {
+				err := m.Spawn(w, b, "")
+				b.toSpawn = false
+				if err != nil {
+					b.event("Couldn't come back: %v", err)
+				} else {
+					b.event("Back at the world spawn. Collect items brings it back for its things (they vanish after 5 minutes)")
+				}
+			}
 		}
 		return
 	}

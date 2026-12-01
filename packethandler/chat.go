@@ -56,7 +56,7 @@ var commandHelp = []struct {
 	{"/ban", "/ban <player>"},
 	{"/clear", "/clear"},
 	{"/bots", "/bots <off | on | status | stop <player>> (the bot kill switch)"},
-	{"/bot", "/bot <spawn | despawn | stop | mine <block> [count] | come | home | deposit | give | take | status | link>"},
+	{"/bot", "/bot <spawn | despawn | stop | kill | mine <block> [count] | come | home | deposit | give | take | status | link>"},
 }
 
 func sendDebugMessage(pl *player.Player, lines ...string) {

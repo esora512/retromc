@@ -27,6 +27,7 @@ var botHelp = []string{
 	"/bot hold <1-9> - which hotbar slot it holds    /bot autotool on|off",
 	"/bot collect - pick up items lying around",
 	"/bot fetch <item> - get it from the home chest, e.g. iron_pickaxe",
+	"/bot kill - stuck? it dies there (drops its things) and comes back at spawn",
 	"/bot status    /bot link - a code for the web page",
 }
 
@@ -199,6 +200,11 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		return "", fmt.Errorf("your bot isn't out, spawn it first")
 	}
 	switch cmd {
+	case "kill", "respawn":
+		if err := Bots.Respawn(w, b); err != nil {
+			return "", err
+		}
+		return "It drops its things where it is and comes back at the spawn", nil
 	case "stop":
 		b.setTask(BotTask{})
 		b.event("Stopped")

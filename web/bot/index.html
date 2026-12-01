@@ -215,6 +215,7 @@
       <div class="row">
         <button id="comeBtn">Come to me</button>
         <button id="homeBtn">Unload at home</button>
+        <button id="respawnBtn" class="stop" title="Stuck? It dies where it is (dropping what it carries there) and comes back at the world spawn">Respawn at spawn</button>
         <button id="collectBtn" title="Pick up what lies within 48 blocks, and go back for its things where it last died (they vanish after 5 minutes)">Collect items</button>
       </div>
       <p class="dim">Click the map to walk somewhere, or click a chest to make it home.</p>
@@ -408,6 +409,10 @@ $("stopBtn").onclick = () => order("stop");
 $("comeBtn").onclick = () => order("come");
 $("homeBtn").onclick = () => order("deposit");
 $("collectBtn").onclick = () => order("collect");
+$("respawnBtn").onclick = () => {
+  if (confirm("Respawn at spawn?\n\nIt dies where it is and drops everything it carries there (the red X). " +
+              "It comes back at the world spawn. Collect items sends it back for its things, but they vanish after 5 minutes.")) order("kill");
+};
 $("autoBtn").onclick = () => order("autotool", [S && S.manual ? "on" : "off"]);
 $("mineBtn").onclick = () => order("mine", [$("mineSel").value.replace(/ /g, "_"), String($("mineCount").value || 64)]);
 
@@ -428,7 +433,7 @@ function showState() {
   $("spawnBtn").className = S.out || S.botsOff ? "" : "go";
   $("spawnBtn").disabled = !S.out && S.botsOff;
   if (S.botsOff && !S.out) { st.textContent = "An admin switched bots off for now"; st.className = "bad"; }
-  for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount", "collectBtn"]) $(id).disabled = !S.out;
+  for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount", "collectBtn", "respawnBtn"]) $(id).disabled = !S.out;
   if (!(S.nearby || []).length) { $("mineBtn").disabled = true; $("mineSel").disabled = true; }
   $("comeBtn").disabled = !S.out || !S.ownerOnline;
   $("comeBtn").title = S.ownerOnline ? "" : "You need to be in the game";
