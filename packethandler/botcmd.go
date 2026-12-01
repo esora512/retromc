@@ -442,6 +442,8 @@ type BotArea struct {
 	Dim    int32  `json:"dim"`
 	Blocks string `json:"blocks"` // base64, index (y*SZ + z)*SX + x
 	Meta   string `json:"meta"`   // base64, the same layout (wool colours, log kinds...)
+	Light  string `json:"light"`  // base64, the same layout: sky light << 4 | block light (as the game lights it)
+	Time   int64  `json:"time"`   // time of day, 0-23999 (0 = sunrise, 6000 = noon, 18000 = midnight)
 }
 
 const botAreaRadius, botAreaDown, botAreaUp = 24, 24, 16
@@ -453,7 +455,7 @@ func (b *Bot) Area(w *level.World) BotArea {
 	top := min(127, cy+botAreaUp)
 	a.SX, a.SZ, a.SY = 2*botAreaRadius, 2*botAreaRadius, int(top-a.Y0+1)
 	n := a.SX * a.SY * a.SZ
-	ids, meta := make([]byte, n), make([]byte, n)
+	ids, meta, light := make([]byte, n), make([]byte, n), make([]byte, n)
 	clear := make([]bool, n)
 	idx := func(x, y, z int) int { return (y*a.SZ+z)*a.SX + x }
 	for z := 0; z < a.SZ; z++ {
@@ -467,7 +469,8 @@ func (b *Bot) Area(w *level.World) BotArea {
 					continue
 				}
 				blk := w.GetBlock(wx, byte(a.Y0+int32(y)), wz, a.Dim)
-				ids[i], meta[i] = blk.TypeId, blk.Metadata
+				sky, blockLight := w.LightAt(wx, int(a.Y0)+y, wz, a.Dim)
+				ids[i], meta[i], light[i] = blk.TypeId, blk.Metadata, sky<<4|blockLight
 				clear[i] = seeThrough(blk)
 			}
 		}
@@ -497,11 +500,13 @@ func (b *Bot) Area(w *level.World) BotArea {
 	}
 	for i := range ids {
 		if hidden[i] {
-			ids[i], meta[i] = 255, 0
+			ids[i], meta[i], light[i] = 255, 0, 0
 		}
 	}
 	a.Blocks = base64.StdEncoding.EncodeToString(ids)
 	a.Meta = base64.StdEncoding.EncodeToString(meta)
+	a.Light = base64.StdEncoding.EncodeToString(light)
+	a.Time = w.TimeTick % 24000
 	return a
 }
 

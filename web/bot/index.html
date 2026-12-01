@@ -70,6 +70,14 @@
   #view { position: relative; flex: 1; overflow: hidden; background: #c0d8ff; cursor: grab; touch-action: none; min-height: 300px; }
   #view.nether { background: #330808; }
   #view.dragging { cursor: grabbing; }
+  #stars { position: absolute; inset: 0; opacity: 0; pointer-events: none;
+           background-image: radial-gradient(1.5px 1.5px at 12% 18%, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 37% 8%, #fff 50%, transparent 51%),
+             radial-gradient(1px 1px at 63% 22%, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 81% 12%, #dde 50%, transparent 51%),
+             radial-gradient(1px 1px at 24% 41%, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 92% 38%, #fff 50%, transparent 51%),
+             radial-gradient(1px 1px at 7% 63%, #ccd 50%, transparent 51%), radial-gradient(1.5px 1.5px at 52% 52%, #fff 50%, transparent 51%),
+             radial-gradient(1px 1px at 72% 71%, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 33% 83%, #eef 50%, transparent 51%),
+             radial-gradient(1px 1px at 88% 88%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 46% 96%, #fff 50%, transparent 51%);
+           background-size: 240px 240px; transition: opacity 2s; }
   #cv { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; transform-origin: 0 0; }
   .tag { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; pointer-events: none; color: #fff;
          background: rgba(0,0,0,.45); padding: 0 calc(2 * var(--u)) var(--u); text-shadow: var(--u) var(--u) 0 var(--shadow); }
@@ -91,7 +99,7 @@
   .bar i { display: block; height: 100%; background: var(--good); box-shadow: inset 0 calc(-1 * var(--u)) 0 #3c9c2c; }
   #msg { min-height: calc(11 * var(--u)); margin-top: calc(3 * var(--u)); }
   #orders { display: grid; gap: calc(3 * var(--u)); }
-  #mineRow select { flex: 3 1 0; }
+  #mineRow select { flex: 1 1 100%; }
   #mineRow input { flex: 1 1 0; width: calc(30 * var(--u)); }
 
   /* the bag: Minecraft's inventory slots */
@@ -138,11 +146,13 @@
       <button id="rotL" title="Turn left">&lt;</button><button id="rotR" title="Turn right">&gt;</button>
       <button id="zoomOut" title="Zoom out">-</button><button id="zoomIn" title="Zoom in">+</button>
       <button id="cutBtn" title="Cut away what's above the bot">Cut: auto</button>
+      <button id="detailBtn" title="Size of a block on the map">Detail: 8 px</button>
       <button id="followBtn" aria-pressed="true">Follow</button>
       <span class="sp"></span>
       <span class="dim" id="coords"></span>
     </div>
     <div id="view">
+      <div id="stars"></div>
       <canvas id="cv"></canvas>
       <div id="tags"></div>
       <div id="bubble" class="panel" hidden></div>
@@ -270,9 +280,9 @@ $("logout").onclick = () => signOut(true);
 let S = null, prevS = null, stateAt = 0, prevAt = 0;   // the last two states, to slide entities between them
 let A = null;                                          // the block area around the bot
 let areaAt = 0, areaFor = null, lastBreakSeen = -1;
-let view = { k: 0, zoom: 4, cut: "auto", follow: true, panX: 0, panY: 0 };
+let view = { k: 0, zoom: 2, cut: "auto", detail: 2, follow: true, panX: 0, panY: 0 };
 try { Object.assign(view, JSON.parse(localStorage.getItem("retromc-bot-view") || "{}")); view.follow = true; } catch (e) {}
-const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut })); } catch (e) {} };
+const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut, detail: view.detail })); } catch (e) {} };
 
 async function pollState() {
   try {
@@ -292,9 +302,10 @@ async function pollArea() {
   areaBusy = true;
   try {
     const a = await api("area");
-    const bin = atob(a.blocks), meta = atob(a.meta);
-    a.ids = new Uint8Array(bin.length); a.meta = new Uint8Array(meta.length);
+    const bin = atob(a.blocks), meta = atob(a.meta), light = atob(a.light || "");
+    a.ids = new Uint8Array(bin.length); a.meta = new Uint8Array(meta.length); a.light = new Uint8Array(bin.length).fill(0xf0);
     for (let i = 0; i < bin.length; i++) { a.ids[i] = bin.charCodeAt(i); a.meta[i] = meta.charCodeAt(i); }
+    for (let i = 0; i < light.length; i++) a.light[i] = light.charCodeAt(i);
     A = a; areaAt = performance.now(); areaFor = [S ? S.x : 0, S ? S.y : 0, S ? S.z : 0];
     terrainDirty = true;
   } catch (e) { /* keep the old one */ }
@@ -515,13 +526,16 @@ function showLog() {
 }
 
 // ---------------------------------------------------------------- the isometric map
-// One block is a 4 px wide cube (beta-map): 2 px of top, a 4 px top row, then two rows of sides (left side 70 %,
-// right side 86 % bright). Moving one block along u goes 2 px right and 1 px down, along v 2 px left and 1 px down,
-// up one block goes 2 px up. Blocks are drawn back to front (u + v grows towards you), bottom to top. Every pixel
+// beta-map's projection with bigger cubes: a block is a cube 4·SC px wide (SC 1 is beta-map's 4 px, 2 and 3 twice
+// and three times the detail). One block along u goes 2·SC px right and SC down, along v 2·SC left and SC down, up
+// goes 2·SC up. Every face gets a small texture (16x16, made here, averaged down to the face) and is lit the way the
+// game lights it: sky and torch light from the server, a sun and a moon that follow the time of day, the sun's cast
+// shadows (the way Der Chunkinator shades its maps). Blocks are drawn back to front, bottom to top, and every pixel
 // keeps the "depth" of the block that drew it, so the bot and mobs can be hidden behind walls in front of them.
 const cv = $("cv"), g = cv.getContext("2d");
-let T = null;            // the drawn terrain: { img, key, pick, W, H, offX, offY, cut }
+let T = null;            // the drawn terrain: { img, key, pick, W, H, offX, offY, cut, N, SY, SC }
 let terrainDirty = true;
+const SC = () => view.detail || 2;
 
 function turn(x, z, n) {           // area x, z -> view u, v
   switch (view.k & 3) { case 0: return [x, z]; case 1: return [n - 1 - z, x]; case 2: return [n - 1 - x, n - 1 - z]; default: return [z, n - 1 - x]; }
@@ -546,78 +560,249 @@ function cutLevel() {               // the highest y (area-relative) drawn
   return A.sy - 1;
 }
 
+// ---- textures: 16x16, made from the block's colour and a pattern per kind of block
+const texCache = new Map();
+function tex16(id, meta, side) {
+  const base = blockColour(id, meta), out = [];
+  const n = (x, y, s = 0) => hash(x, y, id * 7 + s, meta);
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    let c = base, v = 0.88 + n(x, y) * 0.24, a = 1;
+    switch (id) {
+      case 1: v = 0.84 + n(x, y) * 0.24; if (n(x >> 2, y >> 1, 3) < 0.2) v *= 0.88; break;
+      case 2:
+        if (!side) { c = COL[2]; v = 0.78 + n(x, y) * 0.36; }
+        else if (y < 3 || (y === 3 && n(x, 0, 2) < 0.6) || (y === 4 && n(x, 0, 4) < 0.25)) { c = COL[2]; v = 0.8 + n(x, y) * 0.3; }
+        else { c = COL[3]; v = 0.82 + n(x, y) * 0.3; }
+        break;
+      case 3: v = 0.8 + n(x, y) * 0.34; if (n(x, y, 1) < 0.08) v = 0.62; break;
+      case 4: case 48: {
+        const edge = (x + ((y >> 2) & 1) * 2) % 4 === 0 || y % 4 === 0;
+        v = edge ? 0.62 : 0.9 + n(x >> 1, y >> 1) * 0.22;
+        if (id === 48 && n(x, y, 9) < 0.25) c = [70, 120, 60];
+        break;
+      }
+      case 5: case 53: v = y % 4 === 3 ? 0.68 : (x + (y >> 2) * 5) % 8 === 0 ? 0.74 : 0.92 + n(x, y >> 2) * 0.12; break;
+      case 12: case 24: v = 0.93 + n(x, y) * 0.12; if (id === 24 && side && (y === 4 || y === 11)) v = 0.82; break;
+      case 13: v = n(x, y) < 0.3 ? 0.68 : n(x, y) > 0.8 ? 1.12 : 0.9; break;
+      case 14: case 15: case 16: case 21: case 56: case 73: case 74:
+        c = COL[1]; v = 0.84 + n(x, y) * 0.24;
+        if (n(x >> 1, y >> 1, 5) < 0.2 && n(x, y, 6) < 0.8) { c = ORE[id]; v = 0.85 + n(x, y, 7) * 0.3; }
+        break;
+      case 17:
+        if (!side) { const d = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5)); c = d > 6.5 ? LOGS[meta % 3] || LOGS[0] : [168, 136, 86]; v = d > 6.5 ? 0.9 : (Math.floor(d) % 2 ? 0.86 : 1.02); }
+        else { v = (x + Math.floor(n(x, 0) * 3)) % 4 === 0 ? 0.66 : 0.88 + n(x, y >> 2) * 0.2; }
+        break;
+      case 18: v = 0.7 + n(x, y) * 0.45; if (n(x, y, 8) < 0.14) a = 0; break;
+      case 20: { const border = x === 0 || y === 0 || x === 15 || y === 15; a = border ? 1 : 0.2; v = border ? 0.9 : (x === y + 3 || x === y + 4 ? 1.25 : 1); break; }
+      case 45: { const row = y >> 2, mortar = y % 4 === 3 || (x + row * 4) % 8 === 7; c = mortar ? [160, 160, 150] : base; v = mortar ? 1 : 0.86 + n(x, y) * 0.22; break; }
+      case 8: case 9: v = 0.9 + 0.12 * Math.sin((x + y * 2) * 0.8 + n(0, y) * 3); break;
+      case 10: case 11: { const t = n(x >> 1, y >> 1, 2); c = t < 0.3 ? [255, 200, 60] : t < 0.7 ? [230, 110, 20] : [190, 60, 10]; v = 0.95 + n(x, y) * 0.1; break; }
+      case 49: v = 0.8 + n(x, y) * 0.5; break;
+      case 54: case 95: { const edge = x === 0 || x === 15 || y === 0 || y === 15; v = edge ? 0.6 : 0.92 + n(x, y >> 2) * 0.1;
+        if (side && y >= 5 && y <= 8 && x >= 7 && x <= 8) { c = [200, 200, 200]; v = 1; } if (side && y === 4) v = 0.6; break; }
+      case 58: if (!side) v = x % 5 === 0 || y % 5 === 0 ? 0.7 : 1; else v = y < 3 ? 1.05 : 0.88 + n(x, y) * 0.15; break;
+      case 61: case 62: c = COL[4]; v = 0.88 + n(x, y) * 0.18; if (side && y >= 7 && y <= 12 && x >= 4 && x <= 11) { c = id === 62 ? [240, 160, 40] : [30, 30, 30]; v = 1; } break;
+      case 89: { const t = n(x >> 1, y >> 1, 4); v = t < 0.3 ? 0.75 : t > 0.7 ? 1.15 : 0.95; break; }
+      case 87: v = 0.76 + n(x, y) * 0.4; if (n(x >> 1, y, 2) < 0.15) v = 0.6; break;
+      case 35: v = 0.92 + n(x, y) * 0.12; break;
+      case 80: case 78: v = 0.97 + n(x, y) * 0.06; break;
+      case 79: v = 0.95 + n(x, y) * 0.1; a = 0.75; break;
+      case 82: v = 0.94 + n(x, y) * 0.1; break;
+      case 47: if (side) { c = [(x + 1) % 4 < 2 ? 150 : 60, 60 + (x % 3) * 30, 50]; v = y % 8 === 7 || y % 8 === 0 ? 0.6 : 1; if (y % 8 === 0) c = COL[5]; } else c = COL[5]; break;
+      case 255: v = 0.94 + n(x, y) * 0.12; break;
+    }
+    out.push([Math.min(255, c[0] * v), Math.min(255, c[1] * v), Math.min(255, c[2] * v), a]);
+  }
+  return out;
+}
+// the face's texture at its size on screen (n x n), averaged from the 16x16 one
+function faceTex(id, meta, side, n) {
+  const key = id + "," + (id === 35 || id === 17 ? meta : 0) + "," + side + "," + n;
+  let t = texCache.get(key);
+  if (t) return t;
+  const src = tex16(id, meta, side);
+  t = [];
+  for (let ty = 0; ty < n; ty++) for (let tx = 0; tx < n; tx++) {
+    const x0 = Math.floor(tx * 16 / n), x1 = Math.floor((tx + 1) * 16 / n), y0 = Math.floor(ty * 16 / n), y1 = Math.floor((ty + 1) * 16 / n);
+    let r = 0, gg = 0, b = 0, a = 0, cnt = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const p = src[y * 16 + x]; r += p[0] * p[3]; gg += p[1] * p[3]; b += p[2] * p[3]; a += p[3]; cnt++; }
+    t.push(a ? [r / a, gg / a, b / a, a / cnt] : [0, 0, 0, 0]);
+  }
+  texCache.set(key, t);
+  return t;
+}
+
+// the pixels of one cube at size SC: [dx, dy, face (0 top, 1 left side, 2 right side), texture x, texture y]
+const cubeCache = new Map();
+function cubePixels(s) {
+  if (cubeCache.has(s)) return cubeCache.get(s);
+  const px = [], n = 2 * s, cl = v => Math.min(n - 1, Math.max(0, Math.floor(v * n)));
+  for (let dy = 0; dy < 4 * s; dy++) for (let dx = 0; dx < 4 * s; dx++) {
+    const x = dx + 0.5, y = dy + 0.5;
+    if (s === 1) {     // beta-map's 4 px cube, as it was
+      const L = { "1,0": 0, "2,0": 0, "0,1": 0, "1,1": 0, "2,1": 0, "3,1": 0, "0,2": 1, "1,2": 1, "2,2": 2, "3,2": 2, "0,3": 1, "1,3": 1, "2,3": 2, "3,3": 2 }[dx + "," + dy];
+      if (L === undefined) continue;
+      px.push([dx, dy, L, cl(L === 2 ? (dx - 2) / 2 : L === 1 ? dx / 2 : dx / 4), cl(L === 0 ? dy / 2 : (dy - 2) / 2)]);
+      continue;
+    }
+    if (Math.abs(x - 2 * s) / (2 * s) + Math.abs(y - s) / s <= 1) {
+      const a = ((x - 2 * s) / (2 * s) + (y - s) / s) / 2 + 0.5, b = ((y - s) / s - (x - 2 * s) / (2 * s)) / 2 + 0.5;
+      px.push([dx, dy, 0, cl(a), cl(b)]);
+    } else if (x < 2 * s && y >= s + x / 2 && y <= 3 * s + x / 2) {
+      px.push([dx, dy, 1, cl(x / (2 * s)), cl((y - (s + x / 2)) / (2 * s))]);
+    } else if (x >= 2 * s && y >= 2 * s - (x - 2 * s) / 2 && y <= 4 * s - (x - 2 * s) / 2) {
+      px.push([dx, dy, 2, cl((x - 2 * s) / (2 * s)), cl((y - (2 * s - (x - 2 * s) / 2)) / (2 * s))]);
+    }
+  }
+  cubeCache.set(s, px);
+  return px;
+}
+
+// ---- light: the game's brightness curve, the sun and moon, and the colour of the sky
+const BRIGHT = [];
+for (let i = 0; i <= 15; i++) { const f = 1 - i / 15; BRIGHT.push(((1 - f) / (f * 3 + 1)) * 0.84 + 0.16); }
+function worldTime() { return A ? (A.time + (performance.now() - areaAt) / 50) % 24000 : 6000; }
+function sky(time) {
+  const nether = A && A.dim === -1;
+  let x = time / 24000 - 0.25; x -= Math.floor(x);
+  const angle = x + ((1 - (Math.cos(x * Math.PI) + 1) / 2) - x) / 3;          // the game's celestial angle
+  const dark = nether ? 0.4 : Math.min(1, Math.max(0, 1 - (Math.cos(angle * Math.PI * 2) * 2 + 0.5)));
+  const sun = [-Math.sin(angle * Math.PI * 2), Math.cos(angle * Math.PI * 2), 0];   // +x is east: it rises there
+  const low = Math.max(0, 1 - Math.abs(sun[1]) * 3) * (1 - dark);                    // sunrise / sunset glow
+  const tint = nether ? [1, 0.85, 0.8] : [1 - 0.5 * dark + 0.12 * low, 1 - 0.42 * dark - 0.03 * low, 1 - 0.15 * dark - 0.12 * low];
+  const day = [192, 216, 255], night = [10, 14, 36], dusk = [250, 160, 110];
+  const bg = nether ? [51, 8, 8] : day.map((c, i) => (c * (1 - dark) + night[i] * dark) * (1 - 0.75 * low) + dusk[i] * 0.75 * low);
+  return { dark, sun, tint, low, bg, subtract: nether ? 0 : Math.floor(dark * 11), night: dark > 0.5 };
+}
+
 function renderTerrain() {
   terrainDirty = false;
   if (!A) return;
-  const N = A.sx, SY = A.sy;
-  const W = 4 * N + 4, H = 2 * N + 2 * SY + 4, offX = 2 * (N - 1), offY = 2 * (SY - 1);
+  const s = SC(), N = A.sx, SY = A.sy, TN = 2 * s;
+  const W = 4 * s * N, H = 2 * s * N + 2 * s * SY, offX = 2 * s * (N - 1), offY = 2 * s * (SY - 1);
   const img = new ImageData(W, H), key = new Int32Array(W * H).fill(-1), pick = new Int32Array(W * H).fill(-1);
   const d = img.data;
   const cut = Math.min(SY - 1, cutLevel());
+  const time = worldTime(), L = sky(time);
   const at = (x, y, z) => A.ids[(y * A.sz + z) * A.sx + x];
+  const inside = (x, y, z) => x >= 0 && z >= 0 && x < A.sx && z < A.sz && y >= 0 && y < SY;
   const clearT = (u, v, y) => {
     if (u < 0 || v < 0 || u >= N || v >= N || y > cut) return true;
     if (y < 0) return false;
     const [x, z] = unturn(u, v, N);
     return CLEAR[at(x, y, z)] === 1;
   };
+  // world directions of the view's +u and +v (the sides you see), for the sun
+  const [x0, z0] = unturn(0, 0, N), [xu, zu] = unturn(1, 0, N), [xv, zv] = unturn(0, 1, N);
+  const normal = [[0, 1, 0], [xv - x0, 0, zv - z0], [xu - x0, 0, zu - z0]];
+  const BASE = [1, 0.74, 0.88];                                      // fixed shading of top, left, right
+  const sunUp = L.sun[1] > 0.04 && A.dim !== -1;
+  const moon = [-L.sun[0], -L.sun[1], 0];
+  // is the light from the sun (or moon) blocked on its way to this air block?
+  const shaded = (x, y, z) => {
+    const dir = sunUp ? L.sun : moon;
+    if (dir[1] <= 0.04) return false;
+    let px = x + 0.5, py = y + 0.5, pz = z + 0.5;
+    for (let i = 0; i < 40; i++) {
+      px += dir[0] * 0.7; py += dir[1] * 0.7; pz += dir[2] * 0.7;
+      const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz);
+      if (!inside(ix, iy, iz)) return false;
+      const id = at(ix, iy, iz);
+      if (id === 254) return false;
+      if (!CLEAR[id] || id === 18) return true;
+    }
+    return false;
+  };
+  // the bot carries a lantern on the map, so its tunnels aren't pitch black (like holding a torch)
+  const lamp = S && S.out ? [S.x - A.x0, S.y + 1 - A.y0, S.z - A.z0] : null;
+  const lampAt = (x, y, z) => {
+    if (!lamp) return 0;
+    const d = Math.abs(x + 0.5 - lamp[0]) + Math.abs(y + 0.5 - lamp[1]) + Math.abs(z + 0.5 - lamp[2]);
+    return Math.max(0, Math.round(12 - d));
+  };
+  // the light falling on a face, as an rgb multiplier: from the air block it looks into
+  const lightOf = (x, y, z, face) => {
+    let skyL = 15, blk = 0;
+    if (y >= SY) { skyL = 15; }
+    else if (inside(x, y, z)) { const l = A.light[(y * A.sz + z) * A.sx + x]; skyL = l >> 4; blk = Math.max(l & 15, lampAt(x, y, z)); }
+    else { skyL = 4; }                                             // the cut sides of the box
+    const sk = BRIGHT[Math.max(0, skyL - L.subtract)];
+    const dir = sunUp ? L.sun : moon, strength = sunUp ? 1 - L.dark : 0.35 * L.dark;
+    const nrm = normal[face], lam = Math.max(0, nrm[0] * dir[0] + nrm[1] * dir[1] + nrm[2] * dir[2]);
+    let shade = BASE[face] * (1 - 0.45 * strength) + (0.45 + 0.6 * lam) * 0.45 * strength;
+    if (skyL >= 12 && strength > 0.05 && lam > 0 && shaded(x, y, z)) shade *= 1 - 0.38 * strength;
+    const bl = BRIGHT[blk] * BASE[face];
+    return [Math.max(sk * shade * L.tint[0], bl * 1.05), Math.max(sk * shade * L.tint[1], bl * 0.88), Math.max(sk * shade * L.tint[2], bl * 0.66)];
+  };
   const put = (q, c, k, p, a) => {
-    if (a === undefined || d[q * 4 + 3] === 0) { d[q*4] = c[0]; d[q*4+1] = c[1]; d[q*4+2] = c[2]; d[q*4+3] = 255; }
+    if (a === undefined || a >= 1 || d[q * 4 + 3] === 0) { d[q*4] = c[0]; d[q*4+1] = c[1]; d[q*4+2] = c[2]; d[q*4+3] = 255; }
     else { d[q*4] = d[q*4] * (1 - a) + c[0] * a; d[q*4+1] = d[q*4+1] * (1 - a) + c[1] * a; d[q*4+2] = d[q*4+2] * (1 - a) + c[2] * a; }
     key[q] = k; if (p !== undefined) pick[q] = p;
   };
-  // pixel offsets of one cube: [dx, dy, face] face 0 top, 1 left side (+v), 2 right side (+u)
-  const CUBE = [[1,0,0],[2,0,0],[0,1,0],[1,1,0],[2,1,0],[3,1,0],[0,2,1],[1,2,1],[2,2,2],[3,2,2],[0,3,1],[1,3,1],[2,3,2],[3,3,2]];
+  const CUBE = cubePixels(s);
+  const fogLight = 0.3 + 0.7 * (1 - L.dark);
   for (let dg = 0; dg <= 2 * N - 2; dg++) {
     for (let u = Math.max(0, dg - N + 1); u <= Math.min(N - 1, dg); u++) {
       const v = dg - u;
       const [x, z] = unturn(u, v, N);
+      const [xr, zr] = unturn(Math.min(N - 1, u + 1), v, N), [xl, zl] = unturn(u, Math.min(N - 1, v + 1), N);
       for (let y = 0; y <= cut; y++) {
         const id = at(x, y, z);
         if (id === 0 || id === 254) continue;
-        const px = 2 * (u - v) + offX, py = (u + v) - 2 * y + offY;
+        const px = 2 * s * (u - v) + offX, py = s * (u + v) - 2 * s * y + offY;
         const k = 2 * ((u + v) * (SY + 2) + y + 1);
         const idx = (y * A.sz + z) * A.sx + x;
         const meta = A.meta[idx];
-        if (SMALL.has(id)) { if (y <= cut) smallSprite(id, px, py, k, idx, put, W); continue; }
+        if (SMALL.has(id)) { smallSprite(id, px, py, k, idx, put, W, s, lightOf(x, y, z, 0)); continue; }
         const topOpen = clearT(u, v, y + 1) || y === cut, rOpen = clearT(u + 1, v, y), lOpen = clearT(u, v + 1, y);
         if (!topOpen && !rOpen && !lOpen) continue;
-        const base = blockColour(id, meta);
-        if (WATER.has(id) || id === 20 || id === 79) {         // see-through: blend over what's behind
-          const a = id === 20 ? 0.35 : WATER.has(id) ? 0.62 : 0.75;
-          const above = clearT(u, v, y + 1) && !(y + 1 <= cut && WATER.has(at(x, y + 1, z)));
-          const wet = (uu, vv) => { if (uu >= N || vv >= N) return false; const [xx, zz] = unturn(uu, vv, N); return WATER.has(at(xx, y, zz)); };
-          for (const [dx, dy, f] of CUBE) {
-            if (f === 0 && !above) continue;
-            if (f === 1 && !(lOpen && !wet(u, v + 1))) continue;
-            if (f === 2 && !(rOpen && !wet(u + 1, v))) continue;
-            put((py + dy) * W + px + dx, f === 0 ? base : shadeC(base, f === 1 ? .7 : .86), k, idx, a);
+        const lights = id === 255 ? null : [lightOf(x, y + 1, z, 0), v + 1 < N ? lightOf(xl, y, zl, 1) : lightOf(-1, y, 0, 1), u + 1 < N ? lightOf(xr, y, zr, 2) : lightOf(-1, y, 0, 2)];
+        const glow = id === 10 || id === 11 || id === 89 || id === 51;
+        const texs = [faceTex(id, meta, 0, TN), faceTex(id, meta, 1, TN), faceTex(id, meta, 1, TN)];
+        const see = WATER.has(id) || id === 20 || id === 79;
+        const wetAbove = y + 1 <= cut && WATER.has(at(x, y + 1, z));
+        const wet = (uu, vv) => { if (uu >= N || vv >= N) return false; const [xx, zz] = unturn(uu, vv, N); return WATER.has(at(xx, y, zz)); };
+        const leftWet = WATER.has(id) && wet(u, v + 1), rightWet = WATER.has(id) && wet(u + 1, v);
+        for (const [dx, dy, f, tx, ty] of CUBE) {
+          if (see) {        // see-through blocks only draw the faces that look into the open
+            if (f === 0 && (!topOpen || wetAbove)) continue;
+            if (f === 1 && (!lOpen || leftWet)) continue;
+            if (f === 2 && (!rOpen || rightWet)) continue;
           }
-          continue;
+          const t = texs[f][ty * TN + tx];
+          if (t[3] === 0) continue;
+          let c;
+          if (id === 255) {
+            const top = f === 0 && y === cut;
+            const sh = (f === 0 ? 1 : f === 1 ? 0.7 : 0.84) * fogLight * (top ? 1.25 : 1);
+            c = [t[0] * sh, t[1] * sh, t[2] * sh];
+          } else if (glow) {
+            c = [t[0] * BASE[f], t[1] * BASE[f], t[2] * BASE[f]];
+          } else {
+            const l = lights[f]; c = [t[0] * l[0], t[1] * l[1], t[2] * l[2]];
+          }
+          if (id === 18 && t[3] < 0.5) continue;
+          const alpha = WATER.has(id) ? 0.72 : id !== 18 && t[3] < 1 ? t[3] : undefined;
+          put((py + dy) * W + px + dx, c, k, idx, alpha);
         }
-        const ore = ORE[id];
-        CUBE.forEach(([dx, dy, f], i) => {
-          let c = id === 255 && y === cut && f === 0 ? [70, 64, 78] : base;
-          if (id === 2 && f !== 0) c = dy === 2 ? [96, 128, 60] : COL[3];
-          if (id === 17 && f === 0) c = [168, 136, 86];
-          if (ore && hash(x, y, z, i) < 0.3) c = ore;
-          if (id === 18 && hash(x, y, z, i) < 0.25) c = [36, 78, 24];
-          let s = f === 0 ? 1 : f === 1 ? 0.7 : 0.86;
-          s *= id === 255 ? 0.94 + hash(x + A.x0, y + A.y0, z + A.z0, i) * 0.12 : 0.9 + hash(x + A.x0, y, z + A.z0, i) * 0.2;
-          if (LAVA.has(id)) s *= 0.85 + 0.3 * hash(x, y, z, i);
-          put((py + dy) * W + px + dx, shadeC(c, s), k, idx);
-        });
       }
     }
   }
-  T = { img, key, pick, W, H, offX, offY, cut, N, SY };
+  T = { img, key, pick, W, H, offX, offY, cut, N, SY, s, time, L };
   cv.width = W; cv.height = H;
   frame = new ImageData(W, H);
+  const bg = L.bg.map(Math.round);
+  $("view").style.background = `rgb(${bg[0]},${bg[1]},${bg[2]})`;
+  $("stars").style.opacity = A.dim === -1 ? 0 : Math.max(0, L.dark * 1.3 - 0.3).toFixed(2);
 }
 
-function smallSprite(id, px, py, k, idx, put, W) {
-  const P = (x, y, c) => put((py + y) * W + px + x, c, k, idx);
-  if (id === 50 || id === 75 || id === 76) { P(1, 1, id === 50 ? [255, 214, 80] : [200, 40, 30]); P(1, 2, [100, 75, 45]); }
+// small things (torches, flowers, rails...) drawn in beta-map's 4 px grid, each pixel SC x SC
+function smallSprite(id, px, py, k, idx, put, W, s, light) {
+  const P = (x, y, c, lit = true) => {
+    const col = lit ? [c[0] * light[0], c[1] * light[1], c[2] * light[2]] : c;
+    for (let j = 0; j < s; j++) for (let i = 0; i < s; i++) put((py + y * s + j) * W + px + x * s + i, col, k, idx);
+  };
+  if (id === 50 || id === 75 || id === 76) { P(1, 1, id === 50 ? [255, 214, 80] : [200, 40, 30], false); P(1, 2, [100, 75, 45]); }
   else if (id === 37 || id === 38) P(1, 2, id === 37 ? [255, 226, 40] : [214, 34, 34]);
   else if (id === 31 || id === 6) { P(0, 2, [70, 130, 40]); P(2, 2, [80, 150, 50]); P(1, 3, [60, 120, 36]); }
   else if (id === 39 || id === 40) P(1, 2, id === 39 ? [150, 110, 80] : [200, 40, 40]);
@@ -627,9 +812,10 @@ function smallSprite(id, px, py, k, idx, put, W) {
   else if (id === 59) { P(0, 2, [150, 170, 50]); P(2, 2, [170, 190, 60]); }
   else if (id === 63 || id === 68) { P(1, 1, [180, 144, 90]); P(2, 1, [180, 144, 90]); P(1, 2, [150, 120, 75]); }
   else if (id === 65) { P(1, 1, [160, 125, 75]); P(1, 3, [160, 125, 75]); }
+  else if (id === 51) { P(1, 1, [255, 170, 40], false); P(2, 2, [240, 110, 20], false); P(1, 3, [255, 200, 60], false); }
 }
 
-// ---- sprites: the bot, players, mobs and items, 1 px = 1 map pixel
+// ---- sprites: the bot, players, mobs and items, 1 sprite pixel = SC x SC map pixels
 const SPR = {
   bot:    { w: 3, rows: ["yyy", "sfs", "ccc", "ccc", "ppp", "p p"], c: { y: [242, 201, 76], s: [198, 156, 123], f: [44, 44, 110], c: [42, 159, 176], p: [58, 58, 160] } },
   other:  { w: 3, rows: ["yyy", "sfs", "ccc", "ccc", "ppp", "p p"], c: { y: [242, 201, 76], s: [198, 156, 123], f: [44, 44, 110], c: [224, 128, 48], p: [58, 58, 160] } },
@@ -637,7 +823,7 @@ const SPR = {
   zombie: { w: 3, rows: ["ggg", "gkg", "ccc", "ccc", "ppp", "p p"], c: { g: [76, 138, 60], k: [20, 40, 20], c: [42, 140, 150], p: [58, 58, 140] } },
   skeleton: { w: 3, rows: ["www", "wkw", " w ", "www", " w ", "w w"], c: { w: [200, 200, 200], k: [40, 40, 40] } },
   creeper: { w: 3, rows: ["ggg", "kgk", "gkg", "ggg", "ggg", "g g"], c: { g: [77, 186, 60], k: [20, 30, 20] } },
-  spider: { w: 5, rows: ["k r r", "kkkkk", "k k k"], c: { k: [43, 38, 33], r: [220, 30, 30] } },
+  spider: { w: 5, rows: ["k r r", "kkkkk", "k k k"], c: { k: [43, 38, 33], r: [220, 30, 30] }, glow: "r" },
   pig:    { w: 4, rows: ["pppn", "pppp", "p  p"], c: { p: [240, 160, 160], n: [200, 110, 110] } },
   sheep:  { w: 4, rows: ["wwwg", "wwww", "g  g"], c: { w: [232, 232, 232], g: [120, 120, 120] } },
   mob:    { w: 3, rows: ["mmm", "mmm", "m m"], c: { m: [150, 80, 200] } },
@@ -669,18 +855,26 @@ function skinSprite(skin, hat) {
 let frame = null, particles = [];
 function spawnParticles(br) {
   const c = blockColour(br.block, 0);
-  for (let i = 0; i < 10; i++) particles.push({ x: br.x + 0.5, y: br.y + 0.5, z: br.z + 0.5, vx: (Math.random() - .5) * 3,
+  for (let i = 0; i < 12; i++) particles.push({ x: br.x + 0.5, y: br.y + 0.5, z: br.z + 0.5, vx: (Math.random() - .5) * 3,
     vy: Math.random() * 3 + 1, vz: (Math.random() - .5) * 3, life: 0.7 + Math.random() * 0.3, c: shadeC(c, 0.8 + Math.random() * 0.4) });
 }
 
 function toScreen(wx, wy, wz) {     // a world point -> map pixel (x, y), and its view cell
-  const N = T.N;
+  const N = T.N, s = T.s;
   const lx = wx - A.x0, lz = wz - A.z0, ly = wy - A.y0;
   let u, v;
   switch (view.k & 3) { case 0: u = lx; v = lz; break; case 1: u = N - lz; v = lx; break; case 2: u = N - lx; v = N - lz; break; default: u = lz; v = N - lx; }
-  return { x: 2 * (u - v) + T.offX + 2, y: (u + v) - 2 * ly + T.offY + 2, u, v, ly };
+  return { x: 2 * s * (u - v) + T.offX + 2 * s, y: s * (u + v) - 2 * s * ly + T.offY + 2 * s, u, v, ly };
 }
 function depthOf(s) { return 2 * ((Math.floor(s.u) + Math.floor(s.v)) * (T.SY + 2) + Math.floor(s.ly + 0.01) + 2) + 1; }
+// the light where an entity stands, as an rgb multiplier (never quite black, so you can still find things)
+function lightAt(wx, wy, wz, floor) {
+  const x = Math.floor(wx) - A.x0, y = Math.floor(wy + 0.5) - A.y0, z = Math.floor(wz) - A.z0;
+  if (x < 0 || z < 0 || x >= A.sx || z >= A.sz || y < 0 || y >= A.sy) return [1, 1, 1];
+  const l = A.light[(y * A.sz + z) * A.sx + x], L = T.L;
+  const sk = BRIGHT[Math.max(0, (l >> 4) - L.subtract)], bl = BRIGHT[l & 15];
+  return [Math.max(floor, sk * L.tint[0], bl * 1.05), Math.max(floor, sk * L.tint[1], bl * 0.88), Math.max(floor, sk * L.tint[2], bl * 0.66)];
+}
 
 // slide an entity from where it was in the previous state to where it is now
 function lerpEntity(id, kind, cur) {
@@ -698,74 +892,80 @@ function draw(now) {
   requestAnimationFrame(draw);
   if (now - lastFrame < 66) return;            // about 15 frames a second: pixel art doesn't need more
   const dt = (now - lastFrame) / 1000; lastFrame = now; animT += dt;
+  if (T && A && Math.abs(worldTime() - T.time) > 80) terrainDirty = true;   // the sun moved: light it again
   if (terrainDirty) renderTerrain();
   if (!T || !S) return;
-  const { W, H, key } = T;
+  const { W, H, key, s } = T;
   frame.data.set(T.img.data);
   const fd = frame.data;
   const ghost = [];
-  const plot = (x, y, c, k, always) => {
-    x = Math.round(x); y = Math.round(y);
+  const plot1 = (x, y, c, k, always, tag) => {
     if (x < 0 || y < 0 || x >= W || y >= H) return;
     const q = y * W + x;
-    if (!always && key[q] > k) { ghost.push([q, c]); return; }
+    if (!always && key[q] > k) { ghost.push([q, c, tag]); return; }
     fd[q*4] = c[0]; fd[q*4+1] = c[1]; fd[q*4+2] = c[2]; fd[q*4+3] = 255;
   };
+  // one sprite pixel: SC x SC map pixels, the top left one at (x, y)
+  const plot = (x, y, c, k, always, tag) => {
+    x = Math.round(x); y = Math.round(y);
+    for (let j = 0; j < s; j++) for (let i = 0; i < s; i++) plot1(x + i, y + j, c, k, always, tag);
+  };
+  const lit = (c, l) => [c[0] * l[0], c[1] * l[1], c[2] * l[2]];
   const sprite = (name, pos, opts = {}) => {
-    const s = toScreen(pos.x, pos.y, pos.z), k = depthOf(s);
+    const sc = toScreen(pos.x, pos.y, pos.z), k = depthOf(sc);
     const sp = opts.skin ? skinSprite(opts.skin, opts.hat) : SPR[name] || SPR.mob;
     const rows = sp.rows.slice();
     if (opts.walk && Math.floor(animT * 6) % 2) rows[rows.length - 1] = rows[rows.length - 1].split("").reverse().join("");
-    const top = s.y - rows.length - (opts.bob ? Math.round(Math.sin(animT * 3)) : 0);
+    const top = sc.y - rows.length * s - (opts.bob ? Math.round(Math.sin(animT * 3)) * s : 0);
+    const left = Math.round(sc.x - Math.floor(sp.w / 2) * s - s / 2);
+    const l = lightAt(pos.x, pos.y, pos.z, opts.floor || 0.25);
     rows.forEach((row, ry) => [...row].forEach((ch, rx) => {
       if (ch === " " || !sp.c[ch]) return;
-      const c = sp.c[ch];
-      plot(s.x - Math.floor(sp.w / 2) + rx, top + ry, c, k, false);
+      plot(left + rx * s, top + ry * s, ch === sp.glow ? sp.c[ch] : lit(sp.c[ch], l), k, false, opts.tag);
     }));
-    return { s, k, top };
+    return { s: sc, k, top, left, l };
   };
 
   // the path ahead: yellow dots on the ground
   if (S.out) for (const [i, p] of (S.path || []).entries()) {
     if (i % 2) continue;
-    const s = toScreen(p.x + 0.5, p.y, p.z + 0.5);
-    plot(s.x, s.y - 1, [255, 230, 90], depthOf(s), false);
+    const sc = toScreen(p.x + 0.5, p.y, p.z + 0.5);
+    plot(sc.x - s / 2, sc.y - s, [255, 230, 90], depthOf(sc), false);
   }
   // the block being dug: cracks spread over it
   if (S.out && S.dig) {
-    const s = toScreen(S.dig.x + 0.5, S.dig.y + 1, S.dig.z + 0.5);
-    const k = 2 * ((Math.floor(s.u) + Math.floor(s.v)) * (T.SY + 2) + (S.dig.y - A.y0) + 1);
-    const order = [5, 8, 2, 11, 6, 13, 1, 9, 4, 12, 7, 0, 10, 3];
-    const CUBE = [[1,0],[2,0],[0,1],[1,1],[2,1],[3,1],[0,2],[1,2],[2,2],[3,2],[0,3],[1,3],[2,3],[3,3]];
-    const n = Math.round(S.dig.progress * order.length);
-    const bx = Math.round(s.x) - 2, by = Math.round(s.y) - 1;
-    for (let i = 0; i < n; i++) { const [dx, dy] = CUBE[order[i]]; plot(bx + dx, by + dy, [30, 26, 24], k + 1, true); }
+    const sc = toScreen(S.dig.x + 0.5, S.dig.y + 1, S.dig.z + 0.5);
+    const k = 2 * ((Math.floor(sc.u) + Math.floor(sc.v)) * (T.SY + 2) + (S.dig.y - A.y0) + 1);
+    const CUBE = cubePixels(s), order = CUBE.map((p, i) => [hash(i, 3, 7, 1), p]).sort((a, b) => a[0] - b[0]);
+    const n = Math.round(S.dig.progress * order.length * 0.6);
+    const bx = Math.round(sc.x) - 2 * s, by = Math.round(sc.y) - s;
+    for (let i = 0; i < n; i++) { const [dx, dy] = order[i][1]; plot1(bx + dx, by + dy, [24, 20, 18], k + 1, true); }
   }
   // others
   for (const e of S.entities || []) {
     const p = lerpEntity(e.id, "e", e);
     if (e.kind === "item") {
-      const s = toScreen(p.x, p.y + 0.25, p.z);
-      plot(s.x, s.y - 1 - (Math.floor(animT * 2 + e.id) % 2), e.item < 256 ? blockColour(e.item, 0) : ((ITEMS[e.item] || [[200, 200, 200]])[0]), depthOf(s), false);
+      const sc = toScreen(p.x, p.y + 0.25, p.z);
+      const c = e.item < 256 ? blockColour(e.item, 0) : ((ITEMS[e.item] || [[200, 200, 200]])[0]);
+      plot(sc.x - s / 2, sc.y - s - (Math.floor(animT * 2 + e.id) % 2) * s, lit(c, lightAt(p.x, p.y, p.z, 0.3)), depthOf(sc), false);
       continue;
     }
     const name = e.kind === "mob" ? (SPR[e.name] ? e.name : "mob") : e.kind === "bot" ? "other" : "player";
-    sprite(name, p, { walk: true, skin: e.skin, hat: e.kind === "bot" });
+    sprite(name, p, { walk: true, skin: e.skin, hat: e.kind === "bot", floor: e.kind === "mob" ? 0.2 : 0.4 });
   }
   // the bot itself, with a swinging pickaxe when it digs
   let me = null;
   if (S.out && S.hp > 0) {
     const p = lerpEntity(0, "me", S);
-    const ghostFrom = ghost.length;
-    me = sprite("bot", p, { walk: S.anim === "walk", bob: S.anim === "think", skin: S.skin, hat: true });
-    for (let i = ghostFrom; i < ghost.length; i++) ghost[i].push("me");
+    me = sprite("bot", p, { walk: S.anim === "walk", bob: S.anim === "think", skin: S.skin, hat: true, floor: 0.55, tag: "me" });
     if (S.anim === "mine" || S.anim === "fight") {
       const up = Math.floor(animT * 8) % 2 === 0;
-      const t = S.dig ? toScreen(S.dig.x + 0.5, S.dig.y + 0.5, S.dig.z + 0.5) : { x: me.s.x + 3 };
+      const t = S.dig ? toScreen(S.dig.x + 0.5, S.dig.y + 0.5, S.dig.z + 0.5) : { x: me.s.x + 3 * s };
       const side = t.x >= me.s.x ? 1 : -1;
-      plot(me.s.x + side * 2, me.top + 3, [198, 156, 123], me.k, false);             // the arm
-      plot(me.s.x + side * 3, me.top + (up ? 1 : 3), [138, 138, 138], me.k, false);  // the pick head
-      plot(me.s.x + side * 3, me.top + 2, [104, 78, 44], me.k, false);
+      const ax = side > 0 ? me.left + 3 * s : me.left - s;
+      plot(ax, me.top + 3 * s, lit([198, 156, 123], me.l), me.k, false, "me");                          // the arm
+      plot(ax + side * s, me.top + (up ? 1 : 3) * s, lit([150, 150, 150], me.l), me.k, false, "me");    // the pick head
+      plot(ax + side * s, me.top + 2 * s, lit([104, 78, 44], me.l), me.k, false, "me");
     }
   }
   // the bot seen through walls: a faint outline, so you never lose it
@@ -778,12 +978,12 @@ function draw(now) {
   particles = particles.filter(pt => (pt.life -= dt) > 0);
   for (const pt of particles) {
     pt.vy -= 9 * dt; pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.z += pt.vz * dt;
-    const s = toScreen(pt.x, pt.y, pt.z); plot(s.x, s.y, pt.c, 0, true);
+    const sc = toScreen(pt.x, pt.y, pt.z); plot(sc.x, sc.y, lit(pt.c, lightAt(pt.x, pt.y, pt.z, 0.3)), 0, true);
   }
   // home and where it died
   const marker = (wx, wy, wz, rows, cols) => {
-    const s = toScreen(wx + 0.5, wy + 1, wz + 0.5), b = Math.round(Math.sin(animT * 3));
-    rows.forEach((row, ry) => [...row].forEach((ch, rx) => { if (ch !== " ") plot(s.x - 1 + rx, s.y - 7 + ry + b, cols[ch], 0, true); }));
+    const sc = toScreen(wx + 0.5, wy + 1, wz + 0.5), b = Math.round(Math.sin(animT * 3)) * s;
+    rows.forEach((row, ry) => [...row].forEach((ch, rx) => { if (ch !== " ") plot(sc.x - 1.5 * s + rx * s, sc.y - 8 * s + ry * s + b, cols[ch], 0, true); }));
   };
   if (S.home && S.dim === A.dim) marker(S.home.x, S.home.y, S.home.z, ["kkk", "kgk", "kkk", " k "], { k: [40, 30, 10], g: [242, 201, 76] });
   if (S.death && S.death.dim === A.dim) marker(Math.floor(S.death.x), Math.floor(S.death.y) - 1, Math.floor(S.death.z), ["r r", " r ", "r r"], { r: [230, 30, 30] });
@@ -853,6 +1053,12 @@ $("rotL").onclick = () => { view.k = (view.k + 3) & 3; terrainDirty = true; save
 $("rotR").onclick = () => { view.k = (view.k + 1) & 3; terrainDirty = true; saveView(); };
 const CUTS = ["auto", "on", "off"];
 const showCut = () => $("cutBtn").textContent = "Cut: " + view.cut;
+const showDetail = () => $("detailBtn").textContent = "Detail: " + 4 * (view.detail || 2) + " px";
+$("detailBtn").onclick = () => {   // keep the map about the same size on screen
+  const old = view.detail || 2; view.detail = old % 3 + 1;
+  view.zoom = Math.max(1, Math.round(view.zoom * old / view.detail)); camX = camY = null;
+  showDetail(); terrainDirty = true; saveView();
+};
 $("cutBtn").onclick = () => { view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };
 viewEl.addEventListener("wheel", e => { e.preventDefault(); view.zoom = Math.max(1, Math.min(10, view.zoom + (e.deltaY < 0 ? 1 : -1))); saveView(); }, { passive: false });
 
@@ -888,7 +1094,7 @@ function clickMap(e) {
 let timers = [];
 function start() {
   $("login").hidden = true; $("app").hidden = false;
-  showCut();
+  showCut(); showDetail();
   timers.forEach(clearInterval);
   pollState();
   timers = [setInterval(pollState, 1000)];

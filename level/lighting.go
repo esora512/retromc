@@ -517,3 +517,20 @@ func (w *World) FlushLight() {
 func (w *World) SetSendLightRegion(f func(w *World, c *Chunk, dim int32, x0, y0, z0, x1, y1, z1 int)) {
 	w.sendLightRegion = f
 }
+
+// LightAt gives the sky and block light (0-15 each) at a block of a loaded chunk; 15, 0 above the world or
+// when the chunk isn't loaded
+func (w *World) LightAt(x int32, y int, z int32, dim int32) (sky, block byte) {
+	if y >= CHUNK_SIZE_Y {
+		return 15, 0
+	}
+	if y < 0 {
+		return 0, 0
+	}
+	c, ok := w.chunksFor(dim)[ChunkCoord{WorldToChunkCoord(x), WorldToChunkCoord(z)}]
+	if !ok {
+		return 15, 0
+	}
+	lx, lz := int(WorldToLocalCoord(x)), int(WorldToLocalCoord(z))
+	return c.skyLight.get(lx, y, lz), c.blockLight.get(lx, y, lz)
+}
