@@ -567,6 +567,75 @@ func (b *Bot) seenName(w *level.World, t BlockPos) string {
 }
 
 
+// Place: the order to put the block it holds at t (one block, without a plan)
+func (b *Bot) Place(w *level.World, t BlockPos) (string, error) {
+	held := b.pl.Inventory.Items[b.pl.HotbarSlot]
+	if held.TypeId <= 0 || held.TypeId > 255 || !buildable(byte(held.TypeId)) {
+		return "", fmt.Errorf("it isn't holding a block it can put down")
+	}
+	dim := b.pl.Dimension
+	switch {
+	case t.Y < 1 || t.Y > 126:
+		return "", fmt.Errorf("that's out of reach")
+	case !replaceable(blockAt(w, t, dim).TypeId):
+		return "", fmt.Errorf("there's something there already")
+	case !hasSupport(w, t, dim):
+		return "", fmt.Errorf("there's nothing there to put it against")
+	case w.IsClaimed(t.X, t.Y, t.Z, dim):
+		return "", fmt.Errorf("that's in a claim")
+	}
+	x, _, z, _ := b.where()
+	if math.Hypot(float64(t.X)-x, float64(t.Z)-z) > 64 {
+		return "", fmt.Errorf("that's too far, pick somewhere within 64 blocks")
+	}
+	resume := b.Task
+	b.setTask(BotTask{Kind: "place", Goal: t, Block: byte(held.TypeId), Want: int(held.Metadata)})
+	if resume.Kind == "mine" || resume.Kind == "build" {
+		b.resume = &resume
+	}
+	return "Going to put it there", nil
+}
+
+// doPlace: the task part of placing one block
+func (b *Bot) doPlace(w *level.World) {
+	t, id, dim := b.Task.Goal, int16(b.Task.Block), b.pl.Dimension
+	name := itemName(id, uint16(b.Task.Want))
+	finish := func(why string, args ...any) {
+		if why != "" {
+			b.event(why, args...)
+		}
+		resume := b.resume
+		b.setTask(BotTask{})
+		if resume != nil {
+			b.setTask(*resume)
+		}
+	}
+	if !replaceable(blockAt(w, t, dim).TypeId) {
+		finish("Something is already at %d %d %d", t.X, t.Y, t.Z)
+		return
+	}
+	if b.bagCount(id) == 0 {
+		finish("It has no %s left", name)
+		return
+	}
+	b.status = "Going to put down " + name
+	if !canReachToPlace(b.feet(), t) {
+		if b.walkTo(w, func(q BlockPos) bool { return canReachToPlace(q, t) }, t) == navFailed {
+			finish("Couldn't get to %d %d %d", t.X, t.Y, t.Z)
+		}
+		return
+	}
+	b.anim = "mine"
+	if b.placeBlock(w, t, id, uint16(b.Task.Want)) {
+		b.markBuilt(t)
+		b.Stats.Placed++
+		b.wait = 3
+		finish("Put down %s at %d %d %d", name, t.X, t.Y, t.Z)
+	} else {
+		finish("Couldn't put %s at %d %d %d", name, t.X, t.Y, t.Z)
+	}
+}
+
 func hasRemovals(left []PlanBlock) bool {
 	for _, p := range left {
 		if p.Id == 0 {

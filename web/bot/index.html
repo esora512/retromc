@@ -274,7 +274,7 @@
         <button id="respawnBtn" class="stop" title="Stuck? It dies where it is (dropping what it carries there) and comes back at the world spawn">Respawn at spawn</button>
         <button id="collectBtn" title="Pick up what lies within 48 blocks, and go back for its things where it last died (they vanish after 5 minutes)">Collect items</button>
       </div>
-      <p class="dim">Click the map to walk somewhere, or click a chest to make it home.</p>
+      <p class="dim">Click a block for what it can do there (walk, mine, make a chest home). Right-click puts down the block it holds, where the yellow outline shows.</p>
       <p id="msg"></p>
     </section>
 
@@ -762,6 +762,26 @@ function buildTarget(mx, my, erase) {
   return t;
 }
 let hover = null, pointed = null, selected = null;   // pointed: the block under the pointer; selected: the one clicked
+let placeAt = null;   // outside building: where a right-click would put the block it holds
+function placeTarget(mx, my) {   // (on the map: against the side you point at, like the Place tool)
+  const keep = buildTool; buildTool = "place";
+  const t = buildTarget(mx, my, false);
+  buildTool = keep;
+  return t;
+}
+// something solid next to t to put the block against (a single block can't float)
+function supported(t) {
+  if (!t) return null;
+  for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+    const i = areaIdx(t.x + dx, t.y + dy, t.z + dz);
+    if (i >= 0 && !CLEAR[A.ids[i]] && !WATER.has(A.ids[i]) && A.ids[i] !== 254) return t;
+  }
+  return null;
+}
+function placeNow(t) {
+  if (!t) { say(heldBlock() ? "It can't put a block there" : "It isn't holding a block: pick one in the bag (Hold)", true); return; }
+  order("place", [String(t.x), String(t.y), String(t.z)]);
+}
 function blockAtPixel(mx, my) {
   if (!T || mx < 0 || my < 0 || mx >= T.W || my >= T.H) return null;
   const p = T.pick[my * T.W + mx];
@@ -773,16 +793,18 @@ $("view").addEventListener("pointermove", e => {   // ($("view"): viewEl is set 
   if (view.side) {
     const cell = drag ? null : sideCellAt(e);
     pointed = !buildMode && cell && cell.i >= 0 && S && S.out ? cell.w : null;
+    placeAt = pointed && heldBlock() ? supported(cellAction(cell.w, false)) : null;
     if (!drag) hover = buildMode && cell ? sideTarget(cell, buildTool === "erase" || (e.buttons & 2) !== 0) : null;
     return;
   }
   const r = $("view").getBoundingClientRect();
   const mx = Math.floor((e.clientX - r.left - lastTx) / view.zoom), my = Math.floor((e.clientY - r.top - lastTy) / view.zoom);
   pointed = !buildMode && !drag && S && S.out ? blockAtPixel(mx, my) : null;
+  placeAt = pointed && heldBlock() ? supported(placeTarget(mx, my)) : null;
   if (!buildMode || drag || !T) { hover = null; return; }
   hover = buildTarget(mx, my, buildTool === "erase" || (e.buttons & 2) !== 0);
 });
-$("view").addEventListener("pointerleave", () => { hover = null; pointed = null; });
+$("view").addEventListener("pointerleave", () => { hover = null; pointed = null; placeAt = null; });
 
 // Shift + drag while building marks a whole rectangle on one layer (like designating in Dwarf Fortress): to dig
 // out (Erase / right button) or to fill with what it holds. The rectangle stays at the layer where you started.
@@ -1691,6 +1713,15 @@ function draw(now) {
   }
   // outside building: the block under the pointer, and the one whose menu is open, get an outline
   const outlined = !$("menu").hidden && selected ? selected : !buildMode && !drag ? pointed : null;
+  if (placeAt && !buildMode && !drag && $("menu").hidden) {   // where a right-click puts the held block: a faint yellow cube
+    const sc = toScreen(placeAt.x + 0.5, placeAt.y + 1, placeAt.z + 0.5), px = Math.round(sc.x) - 2 * s, py = Math.round(sc.y) - s;
+    for (const [dx, dy, edge] of cubeEdges(s)) {
+      const x = px + dx, y = py + dy;
+      if (x < 0 || y < 0 || x >= W || y >= H || !edge && (dx + dy) % 2) continue;
+      const q = y * W + x, a = edge ? 0.7 : 0.18;
+      fd[q*4] = fd[q*4] * (1 - a) + 255 * a; fd[q*4+1] = fd[q*4+1] * (1 - a) + 220 * a; fd[q*4+2] = fd[q*4+2] * (1 - a) + 80 * a;
+    }
+  }
   if (outlined) {
     const sc = toScreen(outlined.x + 0.5, outlined.y + 1, outlined.z + 0.5), px = Math.round(sc.x) - 2 * s, py = Math.round(sc.y) - s;
     const sel = outlined === selected, col = sel ? [255, 220, 80] : [255, 255, 255];
@@ -1834,7 +1865,7 @@ $("detailBtn").onclick = () => {   // keep the map about the same size on screen
   showDetail(); terrainDirty = true; saveView();
 };
 $("cutBtn").onclick = () => { if (view.side) { view.sliceOff = 0; showCut(); return; } view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };   // (from a layer: back to auto)
-viewEl.addEventListener("contextmenu", e => { if (buildMode) e.preventDefault(); });   // right-click erases
+viewEl.addEventListener("contextmenu", e => e.preventDefault());   // right-click erases (building) or places (otherwise)
 viewEl.addEventListener("wheel", e => { e.preventDefault(); if (e.shiftKey) { stepLayer(e.deltaY < 0 || e.deltaX < 0 ? 1 : -1); return; } view.zoom = Math.max(1, Math.min(10, view.zoom + (e.deltaY < 0 ? 1 : -1))); saveView(); }, { passive: false });
 
 const BLOCKNAMES = { 1: "stone", 2: "grass", 3: "dirt", 4: "cobblestone", 12: "sand", 13: "gravel", 14: "gold ore", 15: "iron ore",
@@ -1849,6 +1880,7 @@ function clickMap(e) {
   if (mx < 0 || my < 0 || mx >= T.W || my >= T.H) return;
   if (buildMode) { buildClick(mx, my, e.button === 2 || buildTool === "erase"); return; }
   if (!S.out) return;
+  if (e.button === 2) { placeNow(supported(placeTarget(mx, my))); return; }   // right-click: put the held block there
   // a mob under the click: attack it
   const mob = (S.entities || []).filter(e => e.kind === "mob").map(e => {
     const p = lerpEntity(e.id, "e", e), sc = toScreen(p.x, p.y, p.z);
@@ -1859,7 +1891,7 @@ function clickMap(e) {
   if (picked < 0) return;
   const idx = picked & (GHOST - 1);
   const x = idx % A.sx, z = Math.floor(idx / A.sx) % A.sz, y = Math.floor(idx / (A.sx * A.sz));
-  blockMenu(e, x + A.x0, y + A.y0, z + A.z0, A.ids[idx], 2 * T.s * view.zoom + 8);
+  blockMenu(e, x + A.x0, y + A.y0, z + A.z0, A.ids[idx], 2 * T.s * view.zoom + 8, supported(placeTarget(mx, my)));
 }
 // the menu for a mob: attack it
 function mobMenu(e, mob) {
@@ -1876,17 +1908,18 @@ function mobMenu(e, mob) {
   menu.style.left = Math.max(4, left) + "px"; menu.style.top = Math.max(4, top) + "px";
 }
 // the menu for a block: walk there, mine it... (gap: how far beside the click it opens, to keep the block in sight)
-function blockMenu(e, wx, wy, wz, id, gap) {
+function blockMenu(e, wx, wy, wz, id, gap, placeT) {
   const menu = $("menu"), r = viewEl.getBoundingClientRect();
   const name = BLOCKNAMES[id] || (id === 0 ? "air" : CLEAR[id] ? "ground" : "block");
   selected = { x: wx, y: wy, z: wz };   // outlined while its menu is open
   menu.innerHTML = "";
   const p = document.createElement("p"); p.className = "dim"; p.textContent = `${name} at ${wx} ${wy} ${wz}`; menu.appendChild(p);
   const add = (label, fn, cls) => { const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { menu.hidden = true; fn(); }; menu.appendChild(b); };
+  // (mining lots of one kind is in the Orders panel; here it's just this block)
+  if ((!CLEAR[id] || SMALL.has(id)) && id !== 0 && id !== 254 && id !== 7) add("Mine block", () => order("dig", [String(wx), String(wy), String(wz)]), "go");
+  const hb = heldBlock();
+  if (hb && placeT) add(`Place ${hb.name}`, () => order("place", [String(placeT.x), String(placeT.y), String(placeT.z)]), "go");
   add("Walk here", () => order("goto", [String(wx), String(CLEAR[id] ? wy : wy + 1), String(wz)]));
-  const near = (S.nearby || []).find(n => n.id === id || (id === 74 && n.id === 73));
-  if (near) add(`Mine ${near.name} x16`, () => order("mine", [near.name.replace(/ /g, "_"), "16"]), "go");
-  if ((!CLEAR[id] || SMALL.has(id)) && id !== 254 && id !== 7) add("Mine this block", () => order("dig", [String(wx), String(wy), String(wz)]), "go");
   if (id === 54) add("Make this home", () => order("sethome", [String(wx), String(wy), String(wz)]), "go");
   add("Close", () => {});
   menu.hidden = false;
@@ -2044,7 +2077,13 @@ function drawSide(dt) {
   };
   if (buildMode && hover) for (const cell of hover.cells || [hover]) outline(cell, hover.erase || hover.remove ? "#ff5a3c" : "#ffdc50", hover.erase || hover.remove ? "rgba(255,80,60,0.3)" : "rgba(255,220,80,0.3)");
   const outlined = !$("menu").hidden && selected ? selected : !buildMode && !drag ? pointed : null;
-  if (outlined && outlined[o.d] === D) outline(outlined, outlined === selected ? "#ffdc50" : "rgba(255,255,255,0.85)", outlined === selected ? "rgba(255,220,80,0.2)" : "rgba(255,255,255,0.1)");
+  if (placeAt && !buildMode && !drag && $("menu").hidden && placeAt[o.d] === D) {   // where a right-click puts the held block
+    const H = toCell(o, placeAt[o.h]), X = sx(H), Yp = sy(placeAt.y + 1), cw = sx(H + 1) - X;
+    const hb = heldBlock();
+    if (hb) { sg.globalAlpha = 0.5; sg.drawImage(SMALL.has(hb.id) ? smallIcon(hb.id, hb.meta) : sideTile(hb.id, hb.meta), X, Yp, cw, cw); sg.globalAlpha = 1; }
+    sg.setLineDash([4, 3]); sg.strokeStyle = "#ffdc50"; sg.lineWidth = 2; sg.strokeRect(X + 2, Yp + 2, cw - 4, cw - 4); sg.setLineDash([]);
+  }
+  if (outlined && outlined[o.d] === D && !(placeAt && !buildMode && outlined === pointed)) outline(outlined, outlined === selected ? "#ffdc50" : "rgba(255,255,255,0.85)", outlined === selected ? "rgba(255,220,80,0.2)" : "rgba(255,255,255,0.1)");
   // name tags and what it's doing
   while (tagsEl.children.length < tags.length) { const d = document.createElement("div"); d.className = "tag"; tagsEl.appendChild(d); }
   while (tagsEl.children.length > tags.length) tagsEl.lastChild.remove();
@@ -2106,6 +2145,7 @@ function sideClick(e) {
   if (!cell || cell.i < 0) return;
   if (buildMode) { applyTarget(sideTarget(cell, e.button === 2 || buildTool === "erase")); return; }
   if (!S.out) return;
+  if (e.button === 2) { placeNow(supported(cellAction(cell.w, false))); return; }
   const o = orient(), c = cellPx(), r = viewEl.getBoundingClientRect();
   const mob = (S.entities || []).filter(m => m.kind === "mob").map(m => {
     const p = lerpEntity(m.id, "e", m), dx = (p[o.h] * o.hs - sideCam.h) * c + viewEl.clientWidth / 2 - (e.clientX - r.left);
@@ -2113,7 +2153,7 @@ function sideClick(e) {
     return { m, d: Math.hypot(dx, dy), near: Math.abs(p[o.d] - (sliceD() + 0.5)) < 1.6 };
   }).filter(x => x.near && x.d < c).sort((a, b) => a.d - b.d)[0];
   if (mob) { mobMenu(e, mob.m); return; }
-  blockMenu(e, cell.w.x, cell.w.y, cell.w.z, A.ids[cell.i], c / 2 + 8);
+  blockMenu(e, cell.w.x, cell.w.y, cell.w.z, A.ids[cell.i], c / 2 + 8, supported(cellAction(cell.w, false)));
 }
 function setSide(on) {
   view.side = on;
