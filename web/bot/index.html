@@ -318,7 +318,7 @@
     </section>
 
     <section class="panel" id="homePanel" hidden>
-      <h2>Home chest</h2>
+      <div class="bagHead"><h2>Home chest</h2><span id="chestLock" class="dim" hidden title="It only takes out of a chest you set in game (/bot home next to it), one in your claim, or one it put down itself">🔒 unload only</span></div>
       <div id="chest" class="bagGrid"></div>
       <div id="chestMenu" class="row" hidden>
         <span id="chestName" class="dim"></span>
@@ -1077,15 +1077,17 @@ function showChest() {
   const box = $("chest"); box.innerHTML = "";
   const items = new Map((S.homeItems || []).map(it => [it.slot, it]));
   const canTake = S.out && S.homeTrusted;
-  for (let i = 0; i < (S.homeSize || 27); i++) {
-    const it = items.get(i), d = slotDiv(it, canTake && it ? () => { chestPicked = chestPicked === i ? null : i; chestKey = ""; showChest(); } : null);
+  $("chestLock").hidden = !!S.homeTrusted;
+  for (let i = 0; i < (S.homeSize || 27); i++) {   // (a stack can be picked even when it may not take it: the menu then says why)
+    const it = items.get(i), d = slotDiv(it, it ? () => { chestPicked = chestPicked === i ? null : i; chestKey = ""; showChest(); } : null);
     if (i === chestPicked) d.classList.add("picked");
     box.appendChild(d);
   }
   box.hidden = !S.homeItems;
   const it = chestPicked !== null && items.get(chestPicked);
   $("chestMenu").hidden = !it;
-  if (it) $("chestName").textContent = it.name;
+  if (it) $("chestName").textContent = it.name + (canTake ? "" : !S.homeTrusted ? " · it may only take from this chest once you set it in game: stand next to it and type /bot home" : " · send it out first");
+  $("fetchBtn").disabled = !canTake;
   $("chestHint").textContent = !S.homeItems ? "The chest is far away (not loaded), so its contents aren't shown."
     : !S.homeTrusted ? "It unloads here, but only takes things out of a chest you set in game: stand next to it and type /bot home."
     : !S.out ? "Send it out to fetch things."
