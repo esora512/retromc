@@ -28,6 +28,7 @@ var botHelp = []string{
 	"/bot collect - pick up items lying around",
 	"/bot fetch <item> - get it from the home chest, e.g. iron_pickaxe",
 	"/bot craft <thing> [times] - e.g. /bot craft stone_pickaxe",
+	"/bot build - build what you drew on the bot page",
 	"/bot kill - stuck? it dies there (drops its things) and comes back at spawn",
 	"/bot status    /bot link - a code for the web page",
 }
@@ -203,6 +204,8 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 	switch cmd {
 	case "fight", "attack":
 		return b.fightOrder(w, cmd, args)
+	case "build":
+		return b.Build(w)
 	case "craft":
 		if len(args) == 0 {
 			return "", fmt.Errorf("craft what?")
@@ -473,6 +476,7 @@ type BotView struct {
 	Online      []string      `json:"online"`
 	Combat      *CombatView   `json:"combat,omitempty"`
 	Recipes     []RecipeView  `json:"recipes"`
+	Build       BuildView     `json:"build"`
 	BotsOff     bool          `json:"botsOff,omitempty"` // an admin switched bots off
 	Skin        []string      `json:"skin,omitempty"`
 	Entities    []BotEntity   `json:"entities"`
@@ -513,6 +517,7 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 	v.Manual, v.HomeTrusted, v.BotsOff = b.Manual, b.HomeTrusted, Bots.off
 	v.Combat = b.combatView()
 	v.Recipes = b.recipeViews()
+	v.Build = b.buildView(w)
 	v.Chat, v.Online = append([]ChatLine{}, Bots.chat...), online(w)
 	if chest := b.homeChest(w); chest != nil {
 		v.HomeSize, v.HomeItems = len(chest.Items), []BotItemView{}

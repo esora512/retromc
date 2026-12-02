@@ -278,6 +278,56 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 		}
 	}))
 
+	// the build plan: GET it, or POST {"blocks": [[x, y, z, id], ...]} to replace it
+	mux.HandleFunc("/bot/api/plan", signed(120, func(w http.ResponseWriter, r *http.Request, token, ip string) {
+		var req struct{ Blocks [][4]int32 }
+		if r.Method == http.MethodPost {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
+				fail(w, http.StatusBadRequest, "bad request")
+				return
+			}
+		}
+		type result struct {
+			plan []packethandler.PlanBlock
+			ver  int64
+			err  string
+			auth bool
+		}
+		res, err := onWorld(world, func() result {
+			b := packethandler.Bots.BySession(token)
+			if b == nil {
+				return result{auth: true}
+			}
+			if r.Method == http.MethodPost {
+				blocks := make([]packethandler.PlanBlock, 0, len(req.Blocks))
+				for _, q := range req.Blocks {
+					if q[3] >= 0 && q[3] < 256 {
+						blocks = append(blocks, packethandler.PlanBlock{X: q[0], Y: q[1], Z: q[2], Id: byte(q[3])})
+					}
+				}
+				if err := b.SetPlan(world, blocks); err != nil {
+					return result{err: err.Error()}
+				}
+			}
+			plan, ver := b.PlanCopy()
+			return result{plan: plan, ver: ver}
+		})
+		switch {
+		case err != nil:
+			fail(w, http.StatusServiceUnavailable, err.Error())
+		case res.auth:
+			fail(w, http.StatusUnauthorized, "sign in again")
+		case res.err != "":
+			fail(w, http.StatusBadRequest, res.err)
+		default:
+			out := make([][4]int32, len(res.plan))
+			for i, p := range res.plan {
+				out[i] = [4]int32{p.X, p.Y, p.Z, int32(p.Id)}
+			}
+			reply(w, http.StatusOK, map[string]any{"ver": res.ver, "blocks": out})
+		}
+	}))
+
 	mux.HandleFunc("/bot/api/cmd", signed(60, func(w http.ResponseWriter, r *http.Request, token, ip string) {
 		var req struct {
 			Cmd  string

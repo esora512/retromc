@@ -68,6 +68,7 @@ type BotStats struct {
 	Walked    float64        `json:"walked"`
 	Kills     int            `json:"kills"`
 	Deaths    int            `json:"deaths"`
+	Placed    int            `json:"placed"`
 	WorkTicks int64          `json:"workTicks"`
 }
 
@@ -108,8 +109,10 @@ type Bot struct {
 	Manual  bool             `json:"manual,omitempty"` // the owner chose what it holds: don't swap tools
 	// HomeTrusted: the owner set the home chest standing next to it (or it's in their claim), so the bot may also take
 	// things out of it. A home picked from the web page on someone else's chest is for unloading only.
-	HomeTrusted bool `json:"homeTrusted,omitempty"`
-	Held        int  `json:"held,omitempty"` // the hotbar slot (36-44) in its hand
+	HomeTrusted bool        `json:"homeTrusted,omitempty"`
+	Plan        []PlanBlock `json:"plan,omitempty"` // what the owner drew to build
+	PlanDim     int32       `json:"planDim,omitempty"`
+	Held        int         `json:"held,omitempty"` // the hotbar slot (36-44) in its hand
 
 	pl        *player.Player
 	spawnIP   string
@@ -132,6 +135,8 @@ type Bot struct {
 	stepFrom  BlockPos
 	blocked   int
 	toSpawn   bool       // the owner killed it to bring it back at the world spawn
+	planVer   int64      // the plan changes: the page fetches it again
+	placed    int        // blocks placed by this build
 	fight     *botFight  // what its owner chose to do on its next turn in a fight
 	lastFight *Encounter // the fight that just ended, for the page
 	watchedAt time.Time  // when its owner's page last asked for it (they're watching: it waits for their choice)

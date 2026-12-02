@@ -82,6 +82,15 @@
   .tag { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; pointer-events: none; color: #fff;
          background: rgba(0,0,0,.45); padding: 0 calc(2 * var(--u)) var(--u); text-shadow: var(--u) var(--u) 0 var(--shadow); }
   .tag.me { color: var(--gold); }
+  #buildBar { display: grid; gap: calc(3 * var(--u)); }
+  #palette { display: flex; flex-wrap: wrap; gap: calc(2 * var(--u)); }
+  .pal { position: relative; width: calc(20 * var(--u)); height: calc(20 * var(--u)); padding: calc(2 * var(--u)); cursor: pointer;
+         background: var(--slot); border: var(--u) solid; border-color: var(--slot-lo) var(--slot-hi) var(--slot-hi) var(--slot-lo); }
+  .pal canvas { width: 100%; height: 100%; image-rendering: pixelated; display: block; }
+  .pal b { position: absolute; right: 0; bottom: -2px; font-weight: normal; font-size: calc(7 * var(--u)); text-shadow: var(--u) var(--u) 0 var(--shadow); }
+  .pal.sel { outline: calc(2 * var(--u)) solid var(--gold); outline-offset: calc(-1 * var(--u)); }
+  .pal.none { opacity: .55; }
+  #view.building { cursor: crosshair; }
   #mapbar { display: flex; gap: calc(3 * var(--u)); flex-wrap: wrap; align-items: center; }
   #mapbar .sp { flex: 1; }
   #mapbar button { min-width: calc(20 * var(--u)); }
@@ -189,8 +198,19 @@
       <button id="cutBtn" title="Cut away what's above the bot">Cut: auto</button>
       <button id="detailBtn" title="Size of a block on the map">Detail: 8 px</button>
       <button id="followBtn" aria-pressed="true">Follow</button>
+      <button id="buildBtn" aria-pressed="false" title="Draw what the bot should build">Build</button>
       <span class="sp"></span>
       <span class="dim" id="coords"></span>
+    </div>
+    <div id="buildBar" hidden>
+      <div id="palette"></div>
+      <div class="row">
+        <button id="toolPlace" aria-pressed="true">Place</button>
+        <button id="toolErase" aria-pressed="false">Erase</button>
+        <button id="planClear">Clear plan</button>
+        <button id="buildGo" class="go">Build it</button>
+      </div>
+      <p class="dim" id="buildInfo">Click a block's side to plan a block there. Right-click (or Erase) takes one away.</p>
     </div>
     <div id="view">
       <div id="stars"></div>
@@ -489,7 +509,7 @@ function showState() {
     sel.value = list.some(n => n.name === keep) ? keep : list.length ? list[0].name : "";
   }
   $("view").classList.toggle("nether", S.dim === -1);
-  showFight(); showChat(); showCraft(); showBag(); showChest(); showStats(); showLog();
+  showFight(); showChat(); showCraft(); showBuild(); showBag(); showChest(); showStats(); showLog();
 }
 
 function drawHearts(hp) {
@@ -620,6 +640,109 @@ function slotDiv(it, onclick) {
   if (onclick) d.onclick = onclick;
   return d;
 }
+// ---- building: draw a plan on the map (ghost blocks), then tell the bot to build it with what's in its bag
+let plan = new Map(), planVer = -1, planDirty = false, planTimer = null, planLoading = false;
+let buildMode = false, buildTool = "place", buildBlock = 5, paletteKey = "";
+const pkey = (x, y, z) => x + "," + y + "," + z;
+async function loadPlan() {
+  if (planLoading) return;
+  planLoading = true;
+  try {
+    const r = await api("plan");
+    if (!planDirty) {
+      plan = new Map(r.blocks.map(b => [pkey(b[0], b[1], b[2]), { x: b[0], y: b[1], z: b[2], id: b[3] }]));
+      planVer = r.ver; urgentRaster = true; terrainDirty = true;
+    }
+  } catch (e) {}
+  planLoading = false;
+}
+function savePlanSoon() {   // edits draw at once; the plan goes to the server a moment after the last click
+  planDirty = true;
+  clearTimeout(planTimer);
+  planTimer = setTimeout(async () => {
+    try { const r = await api("plan", { blocks: [...plan.values()].map(b => [b.x, b.y, b.z, b.id]) }); planVer = r.ver; planDirty = false; }
+    catch (e) { say(e.message, true); }
+  }, 600);
+}
+function setTool(t) {
+  buildTool = t;
+  $("toolPlace").setAttribute("aria-pressed", t === "place"); $("toolErase").setAttribute("aria-pressed", t === "erase");
+}
+$("toolPlace").onclick = () => setTool("place");
+$("toolErase").onclick = () => setTool("erase");
+$("buildBtn").onclick = () => {
+  buildMode = !buildMode;
+  $("buildBtn").setAttribute("aria-pressed", buildMode);
+  $("buildBar").hidden = !buildMode;
+  $("view").classList.toggle("building", buildMode);
+  $("menu").hidden = true;
+};
+$("planClear").onclick = () => {
+  if (plan.size && confirm("Clear the whole plan?")) { plan = new Map(); urgentRaster = true; terrainDirty = true; savePlanSoon(); showBuild(); }
+};
+$("buildGo").onclick = () => order("build");
+function showBuild() {
+  const B = S.build;
+  if (!B) return;
+  if (B.ver !== planVer && !planDirty) loadPlan();
+  const key = JSON.stringify([B.palette, buildBlock]);
+  if (key !== paletteKey) {
+    paletteKey = key;
+    const pal = $("palette"); pal.innerHTML = "";
+    for (const it of B.palette) {
+      const d = document.createElement("div");
+      d.className = "pal" + (it.id === buildBlock ? " sel" : "") + (it.slot ? "" : " none");
+      d.title = `${it.name} (${it.slot} in the bag)`;
+      d.appendChild(icon(it.id, 0));
+      if (it.slot) { const b = document.createElement("b"); b.textContent = it.slot; d.appendChild(b); }
+      d.onclick = () => { buildBlock = it.id; paletteKey = ""; setTool("place"); showBuild(); };
+      pal.appendChild(d);
+    }
+  }
+  const needs = (B.needs || []).map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : " ✓")).join(", ");
+  $("buildInfo").textContent = plan.size
+    ? `${plan.size} planned, ${B.left} still to build${needs ? ": " + needs : ""}. Right-click (or Erase) takes one away.`
+    : "Click a block's side to plan a block there. Right-click (or Erase) takes one away. Nothing is built until you press Build it.";
+  $("buildGo").disabled = !S.out || !B.left;
+}
+// where a click at (mx, my) would put a block (or which planned one it would take away)
+function buildTarget(mx, my, erase) {
+  if (!T || mx < 0 || my < 0 || mx >= T.W || my >= T.H) return null;
+  const q = my * T.W + mx, p = T.pick[q];
+  if (p < 0) return null;
+  const a = T.area, isGhost = (p & GHOST) !== 0, idx = p & (GHOST - 1);
+  const x = idx % a.sx + a.x0, z = Math.floor(idx / a.sx) % a.sz + a.z0, y = Math.floor(idx / (a.sx * a.sz)) + a.y0;
+  if (erase) return isGhost ? { x, y, z, erase: true } : null;
+  const n = T.normals[T.info[q] >> 8 & 3];
+  const t = { x: x + n[0], y: y + n[1], z: z + n[2] };
+  const lx = t.x - a.x0, ly = t.y - a.y0, lz = t.z - a.z0;
+  if (lx < 0 || lz < 0 || ly < 0 || lx >= a.sx || lz >= a.sz || ly >= a.sy || t.y < 1 || t.y > 126) return null;
+  const here = a.ids[(ly * a.sz + lz) * a.sx + lx];
+  if (!(here === 0 || SMALL.has(here) || WATER.has(here))) return null;
+  return t;
+}
+let hover = null;
+$("view").addEventListener("pointermove", e => {   // ($("view"): viewEl is set up further down)
+  if (!buildMode || drag || !T) { hover = null; return; }
+  const r = $("view").getBoundingClientRect();
+  const mx = Math.floor((e.clientX - r.left - lastTx) / view.zoom), my = Math.floor((e.clientY - r.top - lastTy) / view.zoom);
+  hover = buildTarget(mx, my, buildTool === "erase" || (e.buttons & 2) !== 0);
+});
+$("view").addEventListener("pointerleave", () => { hover = null; });
+
+// a click on the map while building: a block against the side you clicked, or away with the one you clicked
+function buildClick(mx, my, erase) {
+  const t = buildTarget(mx, my, erase);   // exactly what the preview showed
+  if (!t) return;
+  if (t.erase) plan.delete(pkey(t.x, t.y, t.z));
+  else {
+    if (plan.size >= 4096) { say("A plan can have at most 4096 blocks", true); return; }
+    plan.set(pkey(t.x, t.y, t.z), { x: t.x, y: t.y, z: t.z, id: buildBlock });
+  }
+  urgentRaster = true; terrainDirty = true;
+  savePlanSoon(); showBuild();
+}
+
 // ---- crafting: what it can make from its bag right now first
 let craftKey = "", craftAll = false;
 $("craftAll").onclick = () => { craftAll = !craftAll; $("craftAll").setAttribute("aria-pressed", craftAll); $("craftAll").textContent = craftAll ? "Only what it can" : "Show all"; craftKey = ""; showCraft(); };
@@ -1008,12 +1131,19 @@ const LIT = 0, GLOW = 1, FOG = 2, FOGTOP = 3, FULL = 4;
 const BASE = [1, 0.74, 0.88];                                         // fixed shading of top, left, right faces
 const infoOf = (skyL, blk, face, shadow, mode) => skyL | blk << 4 | face << 8 | shadow << 10 | mode << 11;
 
+const GHOST = 1 << 28;   // a pick value with this bit: a planned (ghost) block
 function* rasterize(area, s, k, cut) {
   const N = area.sx, SY = area.sy, TN = 2 * s, plane = area.sx * area.sz;
   const W = 4 * s * N, H = 2 * s * N + 2 * s * SY, offX = 2 * s * (N - 1), offY = 2 * s * (SY - 1);
   const alb = new Uint8ClampedArray(W * H * 3), info = new Uint16Array(W * H), has = new Uint8Array(W * H);
   const key = new Int32Array(W * H).fill(-1), pick = new Int32Array(W * H).fill(-1);
   const ids = area.ids, light = area.light, metas = area.meta;
+  // the plan's blocks in this area: drawn see-through where nothing's built yet
+  const ghosts = new Uint8Array(area.sx * area.sz * area.sy);
+  for (const g of plan.values()) {
+    const gx = g.x - area.x0, gy = g.y - area.y0, gz = g.z - area.z0;
+    if (gx >= 0 && gz >= 0 && gy >= 0 && gx < area.sx && gz < area.sz && gy < area.sy) ghosts[(gy * area.sz + gz) * area.sx + gx] = g.id;
+  }
   const time = worldTime(area), L = sky(time, area.dim);
   // which area column is at view cell (u, v), for this rotation
   const col = new Int32Array(N * N);
@@ -1056,6 +1186,19 @@ function* rasterize(area, s, k, cut) {
       const cl = v + 1 < N ? col[u * N + v + 1] : -1, cr = u + 1 < N ? col[(u + 1) * N + v] : -1;
       for (let y = 0; y <= cut; y++) {
         const idx = y * plane + c0, id = ids[idx];
+        // (ghosts are checked first, below)
+        const ghost = ghosts[idx];
+        if (ghost && (id === 0 || SMALL.has(id) || WATER.has(id))) {   // a planned block not built yet
+          const px = 2 * s * (u - v) + offX, py = s * (u + v) - 2 * s * y + offY;
+          k_ = 2 * ((u + v) * (SY + 2) + y + 1);
+          const texs = [faceTex(ghost, 0, 0, TN), faceTex(ghost, 0, 1, TN), faceTex(ghost, 0, 1, TN)];
+          for (const [dx, dy, f, tx, ty] of CUBE) {
+            const t = texs[f][ty * TN + tx], edge = dx === 0 || dx === 4 * s - 1 || (f === 0 && (dy === 0)) || dy === 4 * s - 1;
+            const c = edge ? [190, 225, 255] : [t[0] * 0.8 + 90 * 0.2, t[1] * 0.8 + 170 * 0.2, t[2] * 0.8 + 255 * 0.2];
+            put((py + dy) * W + px + dx, c, infoOf(0, 0, f, 0, GLOW), idx | GHOST, edge ? 0.9 : 0.72);
+          }
+          continue;
+        }
         if (id === 0 || id === 254) continue;
         const px = 2 * s * (u - v) + offX, py = s * (u + v) - 2 * s * y + offY;
         k_ = 2 * ((u + v) * (SY + 2) + y + 1);
@@ -1231,7 +1374,7 @@ function lerpEntity(id, kind, cur) { return shown.get(kind === "me" ? "me" : id)
 
 // The background drawing: a newer area, another view, a new cut level or (every half minute) the sun's new shadows get
 // drawn a slice per frame, then swapped in whole. Changes you make yourself (turning, detail) get bigger slices.
-let job = null, jobUrgent = false;
+let job = null, jobUrgent = false, urgentRaster = false;
 function driveRaster() {
   const want = nextA || A;
   if (!want) return;
@@ -1240,7 +1383,8 @@ function driveRaster() {
   if (terrainDirty) {
     terrainDirty = false;
     job = rasterize(want, SC(), view.k, Math.min(want.sy - 1, cutLevel(want)));
-    jobUrgent = !T || T.s !== SC() || T.k !== view.k;
+    jobUrgent = !T || T.s !== SC() || T.k !== view.k || urgentRaster;
+    urgentRaster = false;
   }
   if (!job) return;
   const until = performance.now() + (!T ? 3000 : jobUrgent ? 40 : 8);
@@ -1390,6 +1534,17 @@ function draw(now) {
   if (S.home && S.dim === A.dim) marker(S.home.x, S.home.y, S.home.z, ["kkk", "kgk", "kkk", " k "], { k: [40, 30, 10], g: [242, 201, 76] });
   if (S.death && S.death.dim === A.dim) marker(Math.floor(S.death.x), Math.floor(S.death.y) - 1, Math.floor(S.death.z), ["r r", " r ", "r r"], { r: [230, 30, 30] });
 
+  // the build preview: the cell the next click fills (yellow) or empties (red)
+  if (buildMode && hover) {
+    const sc = toScreen(hover.x + 0.5, hover.y + 1, hover.z + 0.5), px = Math.round(sc.x) - 2 * s, py = Math.round(sc.y) - s;
+    const col = hover.erase ? [255, 80, 60] : [255, 220, 80];
+    for (const [dx, dy] of cubePixels(s)) {
+      const x = px + dx, y = py + dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      const q = y * W + x, a = (dx + dy + Math.floor(animT * 6)) % 3 === 0 ? 0.75 : 0.35;
+      fd[q*4] = fd[q*4] * (1 - a) + col[0] * a; fd[q*4+1] = fd[q*4+1] * (1 - a) + col[1] * a; fd[q*4+2] = fd[q*4+2] * (1 - a) + col[2] * a;
+    }
+  }
   g.putImageData(frame, 0, 0);
   place(me, dt);
 }
@@ -1475,6 +1630,7 @@ $("detailBtn").onclick = () => {   // keep the map about the same size on screen
   showDetail(); terrainDirty = true; saveView();
 };
 $("cutBtn").onclick = () => { view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };
+viewEl.addEventListener("contextmenu", e => { if (buildMode) e.preventDefault(); });   // right-click erases
 viewEl.addEventListener("wheel", e => { e.preventDefault(); view.zoom = Math.max(1, Math.min(10, view.zoom + (e.deltaY < 0 ? 1 : -1))); saveView(); }, { passive: false });
 
 const BLOCKNAMES = { 1: "stone", 2: "grass", 3: "dirt", 4: "cobblestone", 12: "sand", 13: "gravel", 14: "gold ore", 15: "iron ore",
@@ -1483,10 +1639,12 @@ const BLOCKNAMES = { 1: "stone", 2: "grass", 3: "dirt", 4: "cobblestone", 12: "s
 function clickMap(e) {
   const menu = $("menu");
   menu.hidden = true;
-  if (!T || !S || !S.out) return;
+  if (!T || !S) return;
   const r = viewEl.getBoundingClientRect();
   const mx = Math.floor((e.clientX - r.left - lastTx) / view.zoom), my = Math.floor((e.clientY - r.top - lastTy) / view.zoom);
   if (mx < 0 || my < 0 || mx >= T.W || my >= T.H) return;
+  if (buildMode) { buildClick(mx, my, e.button === 2 || buildTool === "erase"); return; }
+  if (!S.out) return;
   // a mob under the click: attack it
   const mob = (S.entities || []).filter(e => e.kind === "mob").map(e => {
     const p = lerpEntity(e.id, "e", e), sc = toScreen(p.x, p.y, p.z);
@@ -1505,8 +1663,9 @@ function clickMap(e) {
     menu.style.left = Math.max(4, left) + "px"; menu.style.top = Math.max(4, top) + "px";
     return;
   }
-  const idx = T.pick[my * T.W + mx];
-  if (idx < 0) return;
+  const picked = T.pick[my * T.W + mx];
+  if (picked < 0) return;
+  const idx = picked & (GHOST - 1);
   const x = idx % A.sx, z = Math.floor(idx / A.sx) % A.sz, y = Math.floor(idx / (A.sx * A.sz));
   const id = A.ids[idx], wx = x + A.x0, wy = y + A.y0, wz = z + A.z0;
   const name = BLOCKNAMES[id] || (CLEAR[id] ? "ground" : "block");

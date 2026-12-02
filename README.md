@@ -64,6 +64,16 @@ From the browser: start the server with `--web localhost:8080` (or `BOT_WEB_ADDR
 
 The page also has the in-game chat (with joins, leaves, deaths and Discord messages) and who's online, and you can answer from it: your message shows in game as `[web] <yourname> ...` and goes to Discord like any chat. Web messages go through the same spam limits and mutes as in game (by name and address), and commands don't work from there. A tab in the background counts unread messages in its title.
 
+### Turn-based combat (no PvP)
+Fights with mobs take turns. A hostile mob that would attack you starts a fight and goes first; hitting a mob (or telling your bot to attack one) starts a fight where you go first, that hit being your turn. Then it's you, then each mob in the fight. Attacks are light (90% to hit, normal damage, 1 durability) or heavy (60% to hit, double damage, 3 durability), for mobs too, pigs and sheep included; a creeper's turn is its explosion. In game a plain hit is light and **sneak + hit is heavy**; you have 6 seconds per turn, and hits out of turn do nothing. Getting 16 blocks away from everyone in the fight ends it. Mobs never hurt anyone outside their turn. PvP is off (melee, bows, bots). Fights aren't saved anywhere: the world stays a normal Beta 1.7.3 world.
+
+On the bot page fights are truly turn-based: on its turn the bot waits (up to 30 s) for you to pick light, heavy or flee (50% to get away). When nobody has the page open it fights by itself (light attacks, fleeing when low). Click a mob on the map to attack it.
+
+### Crafting and building
+`/bot craft <thing> [times]` (or the Craft panel): planks, sticks, crafting table, torches, tools, chests, furnaces, ladders, fences, stairs, doors... 2x2 recipes anywhere, the rest at a crafting table (it walks to one, or puts its own down). Recipes are checked against the server's own crafting code at start.
+
+Building: press **Build** on the map, pick a block, and click the side of a block to plan one there (right-click takes one away). Nothing is built until you press **Build it** (or `/bot build`): then the bot places the plan from what's in its bag, lowest layer first, at about 5 blocks a second, through the normal block placement code. It stops when it runs out of materials (and says what's missing) or when what's left would float. It can be attacked while it builds.
+
 Kill switch (players with the ban permission): `/bots off` calls every bot back and lets none out until `/bots on` (it stays off across restarts); `/bots stop <player>` calls one player's bot back; `/bots status` lists the bots that are out.
 
 Limits: one bot per account, one running bot per IP address, 10 bots on the server. Bots keep their chunks loaded and are saved in `saves/bots.json`; the ones that were out come back after a restart. Behind your own reverse proxy, set `BOT_WEB_TRUST_PROXY=1` so the IP limit uses `X-Forwarded-For`.
