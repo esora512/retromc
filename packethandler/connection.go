@@ -86,6 +86,7 @@ func handleLoginRequestInPacket(connection net.Conn, p packets.LoginPacket, worl
 		world.BroadcastPacket(packets.NewEntityDespawnPacket(old.GetEntityId()))
 		world.RemovePlayer(old)
 		tracker.ResetEntity(old.GetEntityId())
+		log.Printf("%s logged in again from %s, closing the old session from %s", p.Username, connection.RemoteAddr(), old.Connection.RemoteAddr())
 		old.Connection.Close()
 	}
 	if !pl.Offline {

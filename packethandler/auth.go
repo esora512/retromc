@@ -110,10 +110,19 @@ func HoldPendingAuth(world *level.World) {
 
 func handleAuthCommand(pl *player.Player, world *level.World, message string) {
 	args := strings.Fields(message)
+	cmd := ""
+	if len(args) > 0 && strings.HasPrefix(args[0], "/") {
+		cmd = strings.ToLower(args[0])
+	}
 	stored := world.PasswordOf(pl.Username)
+	log.Printf("%s sent auth input: command %q, %d args, registered=%v", pl.Username, cmd, len(args)-1, stored != "")
 	current := func() bool { return pendingSession(world, pl) }
 	switch {
-	case len(args) == 2 && args[0] == "/register" && stored == "":
+	case cmd == "/register" && stored != "":
+		sendDebugMessage(pl, "This name is already registered. Log in with /login <password>")
+	case cmd == "/register" && len(args) == 3 && args[1] != args[2]:
+		sendDebugMessage(pl, "The two passwords don't match. Try /register <password>")
+	case cmd == "/register" && (len(args) == 2 || len(args) == 3):
 		go func() {
 			hash := level.HashPassword(args[1])
 			world.Enqueue(func() {
@@ -122,10 +131,14 @@ func handleAuthCommand(pl *player.Player, world *level.World, message string) {
 				}
 				world.RegisterOffline(pl.Username, hash)
 				log.Printf("%s registered an offline account", pl.Username)
-				sendAuthPrompt(world, pl)
+				sendDebugMessage(pl, "Registered! Now log in with /login <password>")
 			})
 		}()
-	case len(args) == 2 && args[0] == "/login" && stored != "":
+	case cmd == "/register":
+		sendDebugMessage(pl, "Usage: /register <password> (no spaces in the password)")
+	case cmd == "/login" && stored == "":
+		sendDebugMessage(pl, "This name isn't registered yet. Register with /register <password>")
+	case cmd == "/login" && len(args) == 2:
 		go func() {
 			ok := level.VerifyPassword(stored, args[1])
 			world.Enqueue(func() {
@@ -142,6 +155,8 @@ func handleAuthCommand(pl *player.Player, world *level.World, message string) {
 				sendDebugMessage(pl, "Logged in.")
 			})
 		}()
+	case cmd == "/login":
+		sendDebugMessage(pl, "Usage: /login <password> (no spaces in the password)")
 	default:
 		sendAuthPrompt(world, pl)
 	}
