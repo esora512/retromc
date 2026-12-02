@@ -484,7 +484,13 @@ func blockName(id byte) string {
 	return "block " + strconv.Itoa(int(id))
 }
 
+// names the server's command lists don't have
+var extraNames = map[int16]string{58: "crafting table", 65: "ladder", 67: "cobblestone stairs"}
+
 func itemName(id int16, meta uint16) string {
+	if n, ok := extraNames[id]; ok {
+		return n
+	}
 	if n, ok := itemNames[[2]int{int(id), int(meta)}]; ok {
 		return pretty(n)
 	}

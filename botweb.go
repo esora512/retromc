@@ -234,6 +234,7 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 			if b == nil {
 				return nil
 			}
+			b.Watched() // its owner is looking: in a fight it waits for their choice
 			view := b.View(world)
 			if centred {
 				view = b.ViewAt(world, cx, cz)

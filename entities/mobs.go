@@ -920,6 +920,14 @@ func (m *Mob) idle(w WorldShared) {
 }
 
 func (m *Mob) animalAI(w WorldShared) {
+	if t := validTarget(w, m.TargetId, m.Dimension); t != nil { // in a fight: it comes at you
+		m.setGoal(floorInt(t.X), floorInt(t.Y), floorInt(t.Z))
+		if !m.followGoal(w) {
+			m.idle(w)
+		}
+		m.faceTowards(t.X, t.Y, t.Z, 1.62, 30, 30)
+		return
+	}
 	m.wander(w)
 	if !m.followGoal(w) {
 		m.idle(w)
@@ -993,7 +1001,30 @@ func (m *Mob) hostileAI(w WorldShared, tracker *EntityTracker) {
 	m.randomYawVel *= 0.9
 }
 
+// EncounterHook decides whether a mob may attack a player now; set by the turn-based combat (packethandler/combat.go).
+// A mob that would attack starts an encounter instead, and only hurts anyone on its turns. range is how close it
+// would have to be (melee, bow, creeper fuse).
+var EncounterHook func(m *Mob, p *player.Player, dist, reach float32) bool
+
 func (m *Mob) tryAttack(w WorldShared, p *player.Player, dist float32, tracker *EntityTracker) {
+	if EncounterHook != nil {
+		reach := float32(3) // a fight starts a bit before vanilla's 2-block melee hit
+		switch m.MobType {
+		case c.Creeper:
+			reach = 3
+		case c.Skeleton:
+			reach = 10
+		}
+		if !EncounterHook(m, p, dist, reach) {
+			if m.MobType == c.Creeper {
+				m.defuse()
+			}
+			if m.MobType == c.Skeleton && dist < 10 { // keep facing it, like it's aiming
+				m.RotYaw = float32(math.Atan2(p.Z-m.Z, p.X-m.X)*180/math.Pi) - 90
+			}
+			return
+		}
+	}
 	switch m.MobType {
 	case c.Creeper:
 		primed := m.creeperState > 0
@@ -1056,6 +1087,16 @@ func (m *Mob) shootArrow(w WorldShared, p *player.Player, dist float32) {
 	m.RotYaw = float32(math.Atan2(dz, dx)*180/math.Pi) - 90
 	m.hasAttacked = true
 }
+
+// HurtNow: a hit that counts in full whatever hurt the mob just before (a turn in a fight; otherwise a mob burning
+// in daylight would only take the difference)
+func (m *Mob) HurtNow(w WorldShared, dmg int16) (int16, bool) {
+	m.hurtTime = 0
+	return m.Hurt(w, dmg)
+}
+
+// Explode: a creeper's turn in a fight
+func (m *Mob) Explode(w WorldShared, tracker *EntityTracker) { m.explode(w, tracker, 3) }
 
 func (m *Mob) onTargetLostSight() {
 	if m.MobType == c.Creeper && m.fuse > 0 {

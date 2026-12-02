@@ -103,6 +103,13 @@
   #mineRow input { flex: 1 1 0; width: calc(30 * var(--u)); }
 
   /* the bag: Minecraft's inventory slots */
+  #recipes { display: grid; gap: calc(2 * var(--u)); max-height: calc(170 * var(--u)); overflow-y: auto; }
+  .recipe { display: grid; grid-template-columns: calc(14 * var(--u)) 1fr auto; gap: calc(4 * var(--u)); align-items: center;
+            padding: calc(2 * var(--u)); background: rgba(0,0,0,.08); }
+  .recipe canvas { width: calc(14 * var(--u)); height: calc(14 * var(--u)); image-rendering: pixelated; }
+  .recipe.no { opacity: .55; }
+  .recipe .needs { display: block; color: #3f3a3a; text-shadow: none; }
+  .recipe button { padding: calc(2 * var(--u)) calc(4 * var(--u)) calc(3 * var(--u)); }
   #chest { display: grid; grid-template-columns: repeat(9, 1fr); background: #c6c6c6; padding: calc(3 * var(--u));
            border: calc(2 * var(--u)) solid; border-color: #fff #555 #555 #fff; }
   #chestMenu { margin-top: calc(4 * var(--u)); align-items: center; }
@@ -135,6 +142,17 @@
   .minedRow { display: flex; align-items: center; gap: calc(4 * var(--u)); }
   .minedRow canvas { width: calc(10 * var(--u)); height: calc(10 * var(--u)); image-rendering: pixelated; }
   .minedRow span { flex: 1; }
+  #fightPanel { border-color: #e0a07a #5a2a1f #5a2a1f #e0a07a; }
+  #fightTurn.mine { color: var(--good); text-shadow: var(--u) var(--u) 0 var(--good-shadow); }
+  #enemies { display: grid; gap: calc(3 * var(--u)); margin-bottom: calc(4 * var(--u)); }
+  .enemy { display: grid; grid-template-columns: 1fr auto; gap: var(--u) calc(4 * var(--u)); cursor: pointer;
+           padding: calc(2 * var(--u)) calc(3 * var(--u)); border: var(--u) solid transparent; }
+  .enemy.sel { border-color: var(--gold); }
+  .enemy.turn .nm::after { content: "  (its turn)"; color: #ffb0a0; }
+  .enemy .hpbar { grid-column: 1 / -1; height: calc(4 * var(--u)); background: #3a1a1a; border: var(--u) solid #000; }
+  .enemy .hpbar i { display: block; height: 100%; background: #e04040; }
+  #fightLog { list-style: none; margin: calc(4 * var(--u)) 0 0; padding: calc(3 * var(--u)); display: grid; gap: var(--u);
+              max-height: calc(70 * var(--u)); overflow-y: auto; background: #1d1b1b; border-color: #000 #555 #555 #000; }
   #chatLog { list-style: none; margin: 0 0 calc(3 * var(--u)); padding: calc(3 * var(--u)); display: grid; gap: calc(2 * var(--u));
              height: calc(110 * var(--u)); overflow-y: auto; align-content: start; background: #1d1b1b; border-color: #000 #555 #555 #000; }
   #chatLog li { overflow-wrap: anywhere; }
@@ -191,6 +209,17 @@
       <p id="where" class="dim"></p>
     </section>
 
+    <section class="panel" id="fightPanel" hidden>
+      <div class="bagHead"><h2 id="fightTitle">Fight!</h2><span id="fightTurn"></span></div>
+      <div id="enemies"></div>
+      <div class="row" id="fightBtns">
+        <button id="lightBtn" class="go" title="Likely to hit, normal damage, little wear">Light attack</button>
+        <button id="heavyBtn" class="stop" title="May miss, double damage, more wear">Heavy attack</button>
+        <button id="fleeBtn" title="A 50% chance to get away">Flee</button>
+      </div>
+      <ul id="fightLog" class="well"></ul>
+    </section>
+
     <section class="panel" id="chatPanel">
       <div class="bagHead"><h2>Chat</h2><span class="dim" id="online"></span></div>
       <ul id="chatLog" class="well"></ul>
@@ -230,6 +259,12 @@
         <button id="holdBtn" class="go">Hold</button><button id="moveBtn">Move</button><button id="dropBtn" class="stop">Drop</button>
       </div>
       <p class="dim" id="bagHint">Click a slot to hold, move or drop it. Drag to rearrange.</p>
+    </section>
+
+    <section class="panel" id="craftPanel">
+      <div class="bagHead"><h2>Craft</h2><button id="craftAll" aria-pressed="false">Show all</button></div>
+      <div id="recipes"></div>
+      <p class="dim" id="craftHint">Tools, chests and the like need a crafting table nearby: it walks to one (or puts its own down).</p>
     </section>
 
     <section class="panel" id="homePanel" hidden>
@@ -454,7 +489,7 @@ function showState() {
     sel.value = list.some(n => n.name === keep) ? keep : list.length ? list[0].name : "";
   }
   $("view").classList.toggle("nether", S.dim === -1);
-  showChat(); showBag(); showChest(); showStats(); showLog();
+  showFight(); showChat(); showCraft(); showBag(); showChest(); showStats(); showLog();
 }
 
 function drawHearts(hp) {
@@ -585,6 +620,78 @@ function slotDiv(it, onclick) {
   if (onclick) d.onclick = onclick;
   return d;
 }
+// ---- crafting: what it can make from its bag right now first
+let craftKey = "", craftAll = false;
+$("craftAll").onclick = () => { craftAll = !craftAll; $("craftAll").setAttribute("aria-pressed", craftAll); $("craftAll").textContent = craftAll ? "Only what it can" : "Show all"; craftKey = ""; showCraft(); };
+function showCraft() {
+  const list = (S.recipes || []).slice().sort((a, b) => (b.can > 0) - (a.can > 0) || a.name.localeCompare(b.name));
+  const shown = craftAll ? list : list.filter(r => r.can > 0);
+  const key = JSON.stringify([shown, S.out]);
+  if (key === craftKey) return;
+  craftKey = key;
+  const box = $("recipes"); box.innerHTML = "";
+  if (!S.out) { box.innerHTML = '<p class="dim">Send it out to craft.</p>'; return; }
+  if (!shown.length) { box.innerHTML = '<p class="dim">Nothing it can make from its bag yet. Logs make planks, planks make sticks and a crafting table.</p>'; }
+  for (const r of shown) {
+    const d = document.createElement("div"); d.className = "recipe" + (r.can ? "" : " no");
+    d.appendChild(icon(r.id, 0));
+    const t = document.createElement("span");
+    const needs = r.needs.map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : "")).join(", ");
+    t.innerHTML = `<span class="nm"></span><span class="needs"></span>`;
+    t.querySelector(".nm").textContent = `${r.name}${r.count > 1 ? " x" + r.count : ""}${r.can > 1 ? "  · " + r.can + " times" : ""}`;
+    t.querySelector(".needs").textContent = needs + (r.table ? " · at a crafting table" : "");
+    d.appendChild(t);
+    const b = document.createElement("button"); b.textContent = "Craft"; b.className = "go"; b.disabled = !r.can;
+    b.onclick = () => order("craft", [r.key, "1"]);
+    b.oncontextmenu = e => { e.preventDefault(); order("craft", [r.key, String(r.can)]); };
+    b.title = "Click: once. Right-click: as many as it can (" + r.can + ")";
+    d.appendChild(b);
+    box.appendChild(d);
+  }
+}
+
+// ---- fights: true turns. On its turn the bot waits for your choice (while this page is open)
+let fightTarget = 0, fightKey = "", turnAlerted = false;
+async function fight(kind) {
+  try { await api("cmd", { cmd: "fight", args: fightTarget ? [kind, String(fightTarget)] : [kind] }); pollState(); }
+  catch (e) { say(e.message, true); }
+}
+$("lightBtn").onclick = () => fight("light");
+$("heavyBtn").onclick = () => fight("heavy");
+$("fleeBtn").onclick = () => fight("flee");
+function showFight() {
+  const c = S.combat;
+  $("fightPanel").hidden = !c;
+  if (!c) { fightTarget = 0; turnAlerted = false; return; }
+  if (!c.enemies.some(e => e.id === fightTarget)) fightTarget = c.enemies.length ? c.enemies[0].id : 0;
+  $("fightTitle").textContent = c.over ? "Fight over" : "Fight!";
+  const t = $("fightTurn");
+  t.className = c.yourTurn ? "mine" : "dim";
+  t.textContent = c.over ? "" : c.yourTurn ? (c.waiting ? `Your turn · ${Math.ceil(c.left)}s` : `Your turn: ${c.chosen || "..."}`) : `${c.turn}'s turn`;
+  for (const id of ["lightBtn", "heavyBtn", "fleeBtn"]) $(id).disabled = c.over || !S.out;
+  $("fightBtns").hidden = c.over;
+  // let you know it's your turn when the page is in the background
+  if (c.waiting && !turnAlerted && document.hidden) { turnAlerted = true; document.title = "⚔ Your turn! " + baseTitle; }
+  if (!c.waiting) turnAlerted = false;
+  const key = JSON.stringify([c.enemies, fightTarget, c.log]);
+  if (key === fightKey) return;
+  fightKey = key;
+  const box = $("enemies"); box.innerHTML = "";
+  for (const e of c.enemies) {
+    const d = document.createElement("div");
+    d.className = "enemy" + (e.id === fightTarget ? " sel" : "") + (e.turn ? " turn" : "");
+    d.innerHTML = `<span class="nm"></span><span class="dim">${e.hp}/${e.max} · ${e.dist} m</span><div class="hpbar"><i style="width:${100 * e.hp / e.max}%"></i></div>`;
+    d.querySelector(".nm").textContent = e.name;
+    d.title = "Click to aim at this one";
+    d.onclick = () => { fightTarget = e.id; fightKey = ""; showFight(); };
+    box.appendChild(d);
+  }
+  const log = $("fightLog"); log.innerHTML = "";
+  for (const l of c.log) { const li = document.createElement("li"); li.textContent = l;
+    if (/beat|won/.test(l)) li.className = "good"; else if (/hit it|hit you|explodes|broke/.test(l)) li.className = "bad"; log.appendChild(li); }
+  log.scrollTop = log.scrollHeight;
+}
+
 // ---- chat: what's said in game (and joins, leaves, deaths, Discord); you can answer from here
 let chatSeen = 0, unread = 0;
 const baseTitle = document.title;
@@ -1240,7 +1347,13 @@ function draw(now) {
       continue;
     }
     const name = e.kind === "mob" ? (SPR[e.name] ? e.name : "mob") : e.kind === "bot" ? "other" : "player";
-    sprite(name, p, { walk: true, skin: e.skin, hat: e.kind === "bot", floor: e.kind === "mob" ? 0.2 : 0.4 });
+    const sp = sprite(name, p, { walk: true, skin: e.skin, hat: e.kind === "bot", floor: e.kind === "mob" ? 0.2 : 0.4 });
+    const foe = S.combat && !S.combat.over && S.combat.enemies.find(f => f.id === e.id);
+    if (foe) {   // a health bar over the ones it's fighting
+      const w = 4, left = Math.round(sp.s.x - w / 2 * s), y = sp.top - 2 * s, fill = Math.round(w * foe.hp / foe.max);
+      for (let i = 0; i < w; i++) plot(left + i * s, y, i < fill ? [230, 50, 50] : [60, 20, 20], 0, true);
+      if (foe.turn && Math.floor(animT * 4) % 2) plot(sp.s.x - s / 2, y - 2 * s, [255, 230, 90], 0, true);
+    }
   }
   // the bot itself, with a swinging pickaxe when it digs
   let me = null;
@@ -1374,6 +1487,24 @@ function clickMap(e) {
   const r = viewEl.getBoundingClientRect();
   const mx = Math.floor((e.clientX - r.left - lastTx) / view.zoom), my = Math.floor((e.clientY - r.top - lastTy) / view.zoom);
   if (mx < 0 || my < 0 || mx >= T.W || my >= T.H) return;
+  // a mob under the click: attack it
+  const mob = (S.entities || []).filter(e => e.kind === "mob").map(e => {
+    const p = lerpEntity(e.id, "e", e), sc = toScreen(p.x, p.y, p.z);
+    return { e, d: Math.hypot(mx - sc.x, my - (sc.y - 3 * T.s)) };
+  }).filter(m => m.d < 5 * T.s).sort((a, b) => a.d - b.d)[0];
+  if (mob) {
+    menu.innerHTML = "";
+    const p = document.createElement("p"); p.className = "dim";
+    p.textContent = mob.e.name[0].toUpperCase() + mob.e.name.slice(1); menu.appendChild(p);
+    const add = (label, fn, cls) => { const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { menu.hidden = true; fn(); }; menu.appendChild(b); };
+    add("Attack (light)", () => order("attack", [String(mob.e.id), "light"]), "go");
+    add("Attack (heavy)", () => order("attack", [String(mob.e.id), "heavy"]), "stop");
+    add("Close", () => {});
+    menu.hidden = false;
+    const left = Math.min(e.clientX - r.left + 8, r.width - menu.offsetWidth - 4), top = Math.min(e.clientY - r.top + 8, r.height - menu.offsetHeight - 4);
+    menu.style.left = Math.max(4, left) + "px"; menu.style.top = Math.max(4, top) + "px";
+    return;
+  }
   const idx = T.pick[my * T.W + mx];
   if (idx < 0) return;
   const x = idx % A.sx, z = Math.floor(idx / A.sx) % A.sz, y = Math.floor(idx / (A.sx * A.sz));

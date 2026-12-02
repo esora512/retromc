@@ -72,12 +72,13 @@ type BotStats struct {
 }
 
 type BotTask struct {
-	Kind  string   `json:"kind"`           // "", "mine", "goto", "come", "deposit", "collect", "fetch", "restock"
-	Slot  int      `json:"slot,omitempty"` // fetch: the home chest's slot
-	Block byte     `json:"block,omitempty"`
-	Want  int      `json:"want,omitempty"`
-	Done  int      `json:"done,omitempty"`
-	Goal  BlockPos `json:"goal"`
+	Kind   string   `json:"kind"`             // "", "mine", "goto", "come", "deposit", "collect", "fetch", "restock"
+	Slot   int      `json:"slot,omitempty"`   // fetch: the home chest's slot
+	Recipe string   `json:"recipe,omitempty"` // craft: what to make
+	Block  byte     `json:"block,omitempty"`
+	Want   int      `json:"want,omitempty"`
+	Done   int      `json:"done,omitempty"`
+	Goal   BlockPos `json:"goal"`
 }
 
 type botDig struct {
@@ -130,8 +131,11 @@ type Bot struct {
 	stepping  bool
 	stepFrom  BlockPos
 	blocked   int
-	toSpawn   bool   // the owner killed it to bring it back at the world spawn
-	hurtBy    string // what hurt it last ("fell 25 blocks", "killed by a Zombie"), for the death message
+	toSpawn   bool       // the owner killed it to bring it back at the world spawn
+	fight     *botFight  // what its owner chose to do on its next turn in a fight
+	lastFight *Encounter // the fight that just ended, for the page
+	watchedAt time.Time  // when its owner's page last asked for it (they're watching: it waits for their choice)
+	hurtBy    string     // what hurt it last ("fell 25 blocks", "killed by a Zombie"), for the death message
 	hurtTick  int64
 	hop       *BlockPos // the next stop on a long trip
 	hopFails  int
@@ -297,6 +301,9 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 	}
 	return nil
 }
+
+// Watched: the owner's page is open (it asked for the bot's state)
+func (b *Bot) Watched() { b.watchedAt = time.Now() }
 
 // Respawn: the owner's way out when the bot is stuck. It dies where it is (dropping what it carries there, like any
 // death, so this can't carry a bag anywhere) and comes back at the world spawn.
@@ -520,7 +527,10 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 	if b.gravity(w) {
 		return
 	}
-	if m.tick%10 == 0 && b.fight(w) {
+	if e := combat.byPlayer[pl.GetEntityId()]; e != nil { // in a fight: its job waits (combat.go plays its turns)
+		if e.Turn > 0 {
+			b.status, b.anim = "Fighting: the "+mobName(e.Mobs[e.Turn-1])+"'s turn", "fight"
+		}
 		return
 	}
 	if b.wait > 0 {
@@ -574,6 +584,10 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		b.doCollect(w)
 	case "fetch", "restock":
 		b.doFetch(w)
+	case "craft":
+		b.doCraft(w)
+	case "build":
+		b.doBuild(w)
 	}
 }
 
@@ -659,42 +673,10 @@ func isHostile(m *entities.Mob) bool {
 	return false
 }
 
-// fight hits the closest monster that's after the bot, with the best weapon it has
 // toolHelps: the item is the right kind of tool for the block (it digs faster, or it's what gets the drop)
 func toolHelps(block byte, it inventory.Item) bool {
 	kind, _ := toolOf(it.TypeId)
 	return kind == "pickaxe" && pickaxeBlocks[block] || kind == "shovel" && shovelBlocks[block] || kind == "axe" && axeBlocks[block]
-}
-
-func (b *Bot) fight(w *level.World) bool {
-	pl := b.pl
-	var foe *entities.Mob
-	best := 3.5 * 3.5
-	for _, e := range w.Entities {
-		m, ok := e.(*entities.Mob)
-		if !ok || m.GetHP() <= 0 || m.Dimension != pl.Dimension || !isHostile(m) {
-			continue
-		}
-		dx, dy, dz := m.X-pl.X, m.Y-pl.Y, m.Z-pl.Z
-		if d := dx*dx + dy*dy + dz*dz; d < best && (m.TargetId == pl.GetEntityId() || d < 2*2) {
-			foe, best = m, d
-		}
-	}
-	if foe == nil {
-		return false
-	}
-	b.equip(w, func(it inventory.Item) float64 {
-		dmg, _ := dmgGiven(it.TypeId)
-		return float64(dmg)
-	})
-	b.lookAt(foe.X, foe.Y+1, foe.Z)
-	handleInteractWithEntityPacket(packets.InteractWithEntityPacket{EntityId: foe.EntityId, PlayerId: pl.GetEntityId(), Attack: true}, pl, w, Bots.tracker)
-	b.status, b.anim = "Fighting a "+foe.GetName(), "fight"
-	if foe.GetHP() <= 0 {
-		b.Stats.Kills++
-		b.event("Defeated a %s", foe.GetName())
-	}
-	return true
 }
 
 // equip takes the item scoring highest in hand (score <= 0: leave the hand as it is), the way a player would:

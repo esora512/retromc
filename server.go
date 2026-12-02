@@ -96,6 +96,7 @@ func main() {
 	world.AddChatListener(packethandler.Bots.HearChat) // the bot page shows the chat
 
 	entityTracker := entities.NewEntityTracker()
+	packethandler.SetupCombat(world, entityTracker) // turn-based fights
 	server := Server{World: world, Tracker: entityTracker}
 	startDiscord(world, *host, *port)
 	startBetacraftHeartbeat(world)
@@ -225,6 +226,7 @@ func (s *Server) Run() {
 					}
 				}
 				packethandler.TickBots(s.World, s.Tracker)
+				packethandler.TickCombat(s.World, s.Tracker)
 				s.Tracker.Manage(s.World)
 				s.World.FlushBlockQueue()
 				s.World.FlushLight()

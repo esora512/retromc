@@ -202,6 +202,15 @@ func handleInteractWithEntityPacket(p packets.InteractWithEntityPacket, pl *play
 	}
 
 	if p.Attack {
+		// turn-based combat: hitting a mob is a turn in a fight (sneak + hit: a heavy attack); no PvP
+		if victim, ok := world.Players[other.GetEntityId()]; ok {
+			pvpOff(pl, victim)
+			return
+		}
+		if mob, ok := other.(*entities.Mob); ok {
+			combat.playerAttacks(pl, mob, pl.IsSneaking, 0)
+			return
+		}
 		oldHP := other.GetHP()
 		// already dead: don't drop loot / broadcast death again
 		if oldHP <= 0 {
@@ -387,16 +396,21 @@ func killPlayer(world *level.World, pl *player.Player) {
 func AttackEntity(world *level.World, victim, attacker constants.Entity, dmg int16) bool {
 	switch v := victim.(type) {
 	case *entities.Mob:
+		if pl, ok := attacker.(*player.Player); ok { // a player's arrow: a turn in a fight, like a hit
+			combat.playerAttacks(pl, v, false, dmg)
+			return true
+		}
 		_, fresh := v.Hurt(world, dmg)
 		if fresh && attacker != nil {
 			applyKnockback(world, attacker, v)
 		}
-		if pl, ok := attacker.(*player.Player); ok {
-			v.SetTargetForced(pl.GetEntityId())
-		}
 		return fresh
 	case *player.Player:
 		if v.HP <= 0 || v.IsCreative {
+			return false
+		}
+		if pl, ok := attacker.(*player.Player); ok { // no PvP, bows included
+			pvpOff(pl, v)
 			return false
 		}
 		HurtPlayer(world, v, attacker, dmg)

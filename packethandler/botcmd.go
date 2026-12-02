@@ -27,6 +27,7 @@ var botHelp = []string{
 	"/bot hold <1-9> - which hotbar slot it holds    /bot autotool on|off",
 	"/bot collect - pick up items lying around",
 	"/bot fetch <item> - get it from the home chest, e.g. iron_pickaxe",
+	"/bot craft <thing> [times] - e.g. /bot craft stone_pickaxe",
 	"/bot kill - stuck? it dies there (drops its things) and comes back at spawn",
 	"/bot status    /bot link - a code for the web page",
 }
@@ -200,6 +201,21 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		return "", fmt.Errorf("your bot isn't out, spawn it first")
 	}
 	switch cmd {
+	case "fight", "attack":
+		return b.fightOrder(w, cmd, args)
+	case "craft":
+		if len(args) == 0 {
+			return "", fmt.Errorf("craft what?")
+		}
+		times := 1
+		if len(args) > 1 {
+			if n, err := strconv.Atoi(args[1]); err == nil && n > 0 && n <= 64 {
+				times = n
+			}
+		}
+		return b.Craft(w, args[0], times)
+	case "flee":
+		return b.fightOrder(w, "fight", []string{"flee"})
 	case "kill", "respawn":
 		if err := Bots.Respawn(w, b); err != nil {
 			return "", err
@@ -455,6 +471,8 @@ type BotView struct {
 	HomeSize    int           `json:"homeSize,omitempty"`
 	Chat        []ChatLine    `json:"chat"`
 	Online      []string      `json:"online"`
+	Combat      *CombatView   `json:"combat,omitempty"`
+	Recipes     []RecipeView  `json:"recipes"`
 	BotsOff     bool          `json:"botsOff,omitempty"` // an admin switched bots off
 	Skin        []string      `json:"skin,omitempty"`
 	Entities    []BotEntity   `json:"entities"`
@@ -493,6 +511,8 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
 	v.Skin = SkinColors(b.Owner)
 	v.Manual, v.HomeTrusted, v.BotsOff = b.Manual, b.HomeTrusted, Bots.off
+	v.Combat = b.combatView()
+	v.Recipes = b.recipeViews()
 	v.Chat, v.Online = append([]ChatLine{}, Bots.chat...), online(w)
 	if chest := b.homeChest(w); chest != nil {
 		v.HomeSize, v.HomeItems = len(chest.Items), []BotItemView{}
