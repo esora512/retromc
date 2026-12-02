@@ -383,6 +383,42 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		b.collected = b.bagTotal()
 		b.event("Picking up what's lying around")
 		return "Picking things up", nil
+	case "eat":
+		if combat.byPlayer[b.pl.GetEntityId()] != nil {
+			return b.fightOrder(w, "fight", []string{"eat"})
+		}
+		if b.pl.HP >= 20 {
+			return "", fmt.Errorf("it isn't hurt")
+		}
+		i := b.foodSlot()
+		if len(args) > 0 {
+			if n, err := strconv.Atoi(args[0]); err == nil {
+				i = n
+			}
+		}
+		if i < inventory.MainInventoryStart || i > inventory.HotbarEnd || !b.eatSlot(w, i) {
+			return "", fmt.Errorf("that's nothing it can eat")
+		}
+		return fmt.Sprintf("Ate it (%d/20 HP)", b.pl.HP), nil
+	case "store":
+		if b.Home == nil {
+			return "", fmt.Errorf("set a home chest first (click a chest on the map)")
+		}
+		slot := -1
+		if len(args) > 0 {
+			slot, _ = strconv.Atoi(args[0])
+		}
+		if slot < inventory.MainInventoryStart || slot > inventory.HotbarEnd || b.pl.Inventory.Items[slot].TypeId == -1 {
+			return "", fmt.Errorf("store what? (a bag slot)")
+		}
+		it := b.pl.Inventory.Items[slot]
+		resume := b.Task
+		b.setTask(BotTask{Kind: "deposit", Slot: slot})
+		if resume.Kind == "mine" || resume.Kind == "collect" || resume.Kind == "build" {
+			b.resume = &resume
+		}
+		b.event("Taking %s home", itemName(it.TypeId, it.Metadata))
+		return "Taking it home", nil
 	case "fetch":
 		if b.Home == nil {
 			return "", fmt.Errorf("set a home chest first (/bot home next to a chest)")

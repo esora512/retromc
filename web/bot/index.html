@@ -242,6 +242,7 @@
       <div class="row" id="fightBtns">
         <button id="lightBtn" class="go" title="Likely to hit, normal damage, little wear">Light attack</button>
         <button id="heavyBtn" class="stop" title="May miss, double damage, more wear">Heavy attack</button>
+        <button id="eatBtn" title="Eat something from the bag: health back, but it takes the turn">Eat</button>
         <button id="fleeBtn" title="A 50% chance to get away">Flee</button>
       </div>
       <ul id="fightLog" class="well"></ul>
@@ -283,7 +284,8 @@
       <div id="bag"></div>
       <div id="slotMenu" class="row" hidden>
         <span id="slotName" class="dim"></span>
-        <button id="holdBtn" class="go">Hold</button><button id="moveBtn">Move</button><button id="dropBtn" class="stop">Drop</button>
+        <button id="holdBtn" class="go">Hold</button><button id="eatSlotBtn" class="go" hidden>Eat</button><button id="moveBtn">Move</button>
+        <button id="storeBtn" hidden title="Take this stack to the home chest">Store</button><button id="dropBtn" class="stop">Drop</button>
       </div>
       <p class="dim" id="bagHint">Click a slot to hold, move or drop it. Drag to rearrange.</p>
     </section>
@@ -652,6 +654,8 @@ function pickSlot(i) {
   bagKey = ""; showBag();
 }
 $("holdBtn").onclick = () => { if (picked !== null) order("hold", [String(picked)]); picked = null; bagKey = ""; showBag(); };
+$("eatSlotBtn").onclick = () => { if (picked !== null) order("eat", [String(picked)]); picked = null; bagKey = ""; showBag(); };
+$("storeBtn").onclick = () => { if (picked !== null) order("store", [String(picked)]); picked = null; bagKey = ""; showBag(); };
 $("dropBtn").onclick = () => { if (picked !== null) order("drop", [String(picked)]); picked = null; bagKey = ""; showBag(); };
 $("moveBtn").onclick = () => { moving = picked; bagKey = ""; showBag(); };
 // the home chest: what's in it, and fetching a stack (it walks home for it)
@@ -932,6 +936,7 @@ async function fight(kind) {
 $("lightBtn").onclick = () => fight("light");
 $("heavyBtn").onclick = () => fight("heavy");
 $("fleeBtn").onclick = () => fight("flee");
+$("eatBtn").onclick = () => fight("eat");
 function showFight() {
   const c = S.combat;
   $("fightPanel").hidden = !c;
@@ -942,6 +947,7 @@ function showFight() {
   t.className = c.yourTurn ? "mine" : "dim";
   t.textContent = c.over ? "" : c.yourTurn ? (c.waiting ? `Your turn · ${Math.ceil(c.left)}s` : `Your turn: ${c.chosen || "..."}`) : `${c.turn}'s turn`;
   for (const id of ["lightBtn", "heavyBtn", "fleeBtn"]) $(id).disabled = c.over || !S.out;
+  $("eatBtn").disabled = c.over || !S.out || !S.items.some(x => FOOD[x.id]) || S.hp >= 20;
   $("fightBtns").hidden = c.over;
   // let you know it's your turn when the page is in the background
   if (c.waiting && !turnAlerted && document.hidden) { turnAlerted = true; document.title = "⚔ Your turn! " + baseTitle; }
@@ -1033,7 +1039,7 @@ function showChest() {
 }
 
 function showBag() {
-  const key = JSON.stringify([S.items, S.held, S.out, picked, moving, S.manual]);
+  const key = JSON.stringify([S.items, S.held, S.out, picked, moving, S.manual, !!S.home, S.hp >= 20]);
   if (key === bagKey) return;
   bagKey = key;
   $("autoBtn").textContent = "Auto tools: " + (S.manual ? "off" : "on");
@@ -1076,7 +1082,10 @@ function showBag() {
   for (let i = 36; i <= 44; i++) slot(i);
   const it = picked !== null && bySlot.get(picked);
   $("slotMenu").hidden = !it || moving !== null;
-  if (it) $("slotName").textContent = it.name + (picked === S.held ? " (in its hand)" : "");
+  if (it) $("slotName").textContent = it.name + (picked === S.held ? " (in its hand)" : "") + (FOOD[it.id] ? ` (+${FOOD[it.id] / 2} hearts)` : "");
+  $("eatSlotBtn").hidden = !it || !FOOD[it.id];
+  $("eatSlotBtn").disabled = S.hp >= 20;
+  $("storeBtn").hidden = !it || !S.home;
   $("bagHint").textContent = moving !== null ? "Now click where it should go." : S.out ? "Click a slot to hold, move or drop it. Drag to rearrange." : "Send it out to change its bag.";
 }
 
@@ -1502,6 +1511,8 @@ function skinSprite(skin, hat) {
   return skinSprites.get(key);
 }
 
+// food, and how much health it gives back (half hearts), as in Beta
+const FOOD = { 260: 4, 297: 5, 319: 3, 320: 8, 282: 10, 322: 20, 349: 2, 350: 5, 357: 1 };
 // what's in its hand, and the colour of its business end
 function heldItem() { return S && S.out ? S.items.find(x => x.slot === S.held) : null; }
 function heldColour(it) {
@@ -2081,9 +2092,9 @@ function drawSide(dt) {
   for (const e of S.entities || []) {
     const p = lerpEntity(e.id, "e", e);
     if (Math.abs(p[o.d] - (D + 0.5)) > 1.6) continue;
-    if (e.kind === "item") {
-      const col = e.item < 256 ? blockColour(e.item, 0) : ((ITEMS[e.item] || [[200, 200, 200]])[0]);
-      sg.fillStyle = css(col); sg.fillRect(Math.round(vw / 2 + (p[o.h] * o.hs - sideCam.h) * c - c / 6), Math.round(vh / 2 - (p.y + 0.3 - sideCam.y) * c), Math.ceil(c / 3), Math.ceil(c / 3));
+    if (e.kind === "item") {   // its picture, small and bobbing, like a dropped item in the game
+      const size = Math.round(c * 0.45), bob = Math.sin(animT * 3 + e.id) * c * 0.06;
+      sg.drawImage(smallIcon(e.item, 0), Math.round(vw / 2 + (p[o.h] * o.hs - sideCam.h) * c - size / 2), Math.round(vh / 2 - (p.y - sideCam.y) * c - size - c * 0.1 + bob), size, size);
       continue;
     }
     const name = e.kind === "mob" ? (SPR[e.name] ? e.name : "mob") : e.kind === "bot" ? "other" : "player";

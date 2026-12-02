@@ -419,7 +419,7 @@ func (c *combatState) end(e *Encounter, how string) {
 // ---------------------------------------------------------------- bots
 
 type botFight struct {
-	Kind   string // light, heavy, flee
+	Kind   string // light, heavy, eat, flee
 	Target int32  // a mob's entity id (0: the closest)
 }
 
@@ -446,10 +446,24 @@ func (b *Bot) combatTurn(e *Encounter, waited int64) {
 			return
 		}
 		choice = &botFight{Kind: "light"}
-		if b.pl.HP <= 6 {
+		if b.pl.HP <= 8 && b.foodSlot() >= 0 {
+			choice.Kind = "eat"
+		} else if b.pl.HP <= 6 {
 			choice.Kind = "flee"
 		}
 		b.fight = choice
+	}
+	if choice.Kind == "eat" { // eating takes its turn
+		b.fight = nil
+		if i := b.foodSlot(); i >= 0 {
+			name := itemName(b.pl.Inventory.Items[i].TypeId, 0)
+			b.eatSlot(combat.world, i)
+			e.say(false, "It ate %s (%d/20 HP)", name, b.pl.HP)
+		} else {
+			e.say(false, "It has nothing to eat")
+		}
+		e.next()
+		return
 	}
 	if choice.Kind == "flee" {
 		b.fight = nil
@@ -600,8 +614,11 @@ func (b *Bot) fightOrder(w *level.World, cmd string, args []string) (string, err
 			target = int32(id)
 		}
 	}
-	if kind != "light" && kind != "heavy" && kind != "flee" {
-		return "", fmt.Errorf("light, heavy or flee")
+	if kind != "light" && kind != "heavy" && kind != "flee" && kind != "eat" {
+		return "", fmt.Errorf("light, heavy, eat or flee")
+	}
+	if kind == "eat" && b.foodSlot() < 0 {
+		return "", fmt.Errorf("it has nothing to eat")
 	}
 	b.fight = &botFight{Kind: kind, Target: target}
 	if e.Turn == 0 {

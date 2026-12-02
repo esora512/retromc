@@ -67,7 +67,7 @@ The page also has the in-game chat (with joins, leaves, deaths and Discord messa
 ### Turn-based combat (no PvP)
 Fights with mobs take turns. A hostile mob that would attack you starts a fight and goes first; hitting a mob (or telling your bot to attack one) starts a fight where you go first, that hit being your turn. Then it's you, then each mob in the fight. Attacks are light (90% to hit, normal damage, 1 durability) or heavy (60% to hit, double damage, 3 durability), for mobs too, pigs and sheep included; a creeper's turn is its explosion. In game a plain hit is light and **sneak + hit is heavy**; you have 6 seconds per turn, and hits out of turn do nothing. Getting 16 blocks away from everyone in the fight ends it. Mobs never hurt anyone outside their turn. PvP is off (melee, bows, bots). Fights aren't saved anywhere: the world stays a normal Beta 1.7.3 world.
 
-On the bot page fights are truly turn-based: on its turn the bot waits (up to 30 s) for you to pick light, heavy or flee (50% to get away). When nobody has the page open it fights by itself (light attacks, fleeing when low). Click a mob on the map to attack it; if it's further away, the bot goes after it first (up to 64 blocks, following it as it moves) and attacks once it's close.
+On the bot page fights are truly turn-based: on its turn the bot waits (up to 30 s) for you to pick light, heavy or flee (50% to get away). When nobody has the page open it fights by itself (light attacks, fleeing when low). **Eat** is a fight choice too: health back from food in the bag, but it takes the turn (alone, a hurt bot eats before it thinks of running). Click a mob on the map to attack it; if it's further away, the bot goes after it first (up to 64 blocks, following it as it moves) and attacks once it's close.
 
 The page's item pictures are from [ProgrammerArt](https://github.com/deathcap/ProgrammerArt) by deathcap (CC BY 4.0), see `web/bot/CREDITS.txt`.
 
@@ -92,3 +92,6 @@ Limits: one bot per account, one running bot per IP address, 10 bots on the serv
 
 ## AI Policy
 AI use in this repo is okay. The main goal is to have fun and realize ideas. Avoid pushing massive amount of lines of code.
+
+### Food and the home chest
+Food heals right away, as in Beta 1.7.3 (bread 2½ hearts, cooked porkchop 4, stew 5 and its bowl back...). The bot eats by itself when it's down to 7 hearts (outside fights), picking what fills it up with the least waste; click food in the Bag panel and **Eat** to feed it yourself (`/bot eat [slot]`). **Store** next to it takes just that stack to the home chest (`/bot store <slot>`), tools included; **Unload at home** still puts everything away at once.

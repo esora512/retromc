@@ -649,21 +649,54 @@ func (b *Bot) gravity(w *level.World) bool {
 
 var botFood = map[int16]int16{260: 4, 297: 5, 319: 3, 320: 8, 282: 10, 322: 20, 349: 2, 350: 5, 357: 1}
 
+// eatIfHurt: low on health and not in a fight (there eating takes a turn), it eats something
 func (b *Bot) eatIfHurt(w *level.World) {
-	pl := b.pl
-	if pl.HP > 14 {
+	if b.pl.HP > 14 || combat.byPlayer[b.pl.GetEntityId()] != nil {
 		return
 	}
+	if i := b.foodSlot(); i >= 0 {
+		b.eatSlot(w, i)
+	}
+}
+
+// foodSlot: the bag slot of the food that heals the least without going to waste (-1: none)
+func (b *Bot) foodSlot() int {
+	best, bestHeal := -1, int16(0)
+	need := 20 - b.pl.HP
 	for i := inventory.MainInventoryStart; i <= inventory.HotbarEnd; i++ {
-		it := pl.Inventory.Items[i]
-		if heal, ok := botFood[it.TypeId]; ok && it.Count > 0 {
-			pl.Inventory.RemoveOne(int16(i))
-			pl.SetHP(min(20, pl.HP+heal))
-			b.lastHP = pl.HP
-			b.event("Ate %s (%d/20 HP)", itemName(it.TypeId, it.Metadata), pl.HP)
-			return
+		it := b.pl.Inventory.Items[i]
+		heal, ok := botFood[it.TypeId]
+		if !ok || it.Count == 0 {
+			continue
+		}
+		// the smallest that fills it up; if none does, the biggest
+		fills, bestFills := heal >= need, bestHeal >= need
+		if best < 0 || fills && !bestFills || fills && bestFills && heal < bestHeal || !fills && !bestFills && heal > bestHeal {
+			best, bestHeal = i, heal
 		}
 	}
+	return best
+}
+
+// eatSlot eats one of the food in slot i, like a player does in Beta: health right away (a stew leaves its bowl)
+func (b *Bot) eatSlot(w *level.World, i int) bool {
+	pl := b.pl
+	it := pl.Inventory.Items[i]
+	heal, ok := botFood[it.TypeId]
+	if !ok || it.Count == 0 || pl.HP <= 0 {
+		return false
+	}
+	if it.TypeId == 282 {
+		pl.Inventory.Items[i] = inventory.NewItem(281, 1, 0)
+	} else {
+		pl.Inventory.RemoveOne(int16(i))
+	}
+	pl.SetHP(min(20, pl.HP+heal))
+	b.lastHP = pl.HP
+	pl.MovementState.ArmSwing = true
+	sendEquipmentChangeForHotbarSlot(w, pl)
+	b.event("Ate %s (%d/20 HP)", itemName(it.TypeId, it.Metadata), pl.HP)
+	return true
 }
 
 // nearestFoe: the closest monster within r blocks
@@ -1256,9 +1289,10 @@ func (b *Bot) doDeposit(w *level.World) {
 	b.pl.MovementState.ArmSwing = true
 	moved := map[string]int{}
 	inv := b.pl.Inventory.Items
+	one := b.Task.Slot // >0: just that bag slot (Store), anything in it
 	for i := inventory.MainInventoryStart; i <= inventory.HotbarEnd; i++ {
 		it := inv[i]
-		if it.TypeId == -1 || keepOnBot(it) {
+		if it.TypeId == -1 || one > 0 && i != one || one == 0 && keepOnBot(it) {
 			continue
 		}
 		before := it.Count
@@ -1286,7 +1320,7 @@ func (b *Bot) doDeposit(w *level.World) {
 		broadcastChestContents(w, nil, chest)
 	}
 	resume := b.resume
-	if b.HomeTrusted {
+	if b.HomeTrusted && one == 0 {
 		b.restock(w, chest, resume)
 	}
 	b.setTask(BotTask{})
