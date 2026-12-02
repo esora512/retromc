@@ -110,7 +110,8 @@ type Bot struct {
 	// HomeTrusted: the owner set the home chest standing next to it (or it's in their claim), so the bot may also take
 	// things out of it. A home picked from the web page on someone else's chest is for unloading only.
 	HomeTrusted bool        `json:"homeTrusted,omitempty"`
-	Plan        []PlanBlock `json:"plan,omitempty"` // what the owner drew to build
+	Plan        []PlanBlock `json:"plan,omitempty"`  // what the owner drew to build (Id 0: remove that block)
+	Built       []BlockPos  `json:"built,omitempty"` // blocks it placed itself (it may take those away again)
 	PlanDim     int32       `json:"planDim,omitempty"`
 	Held        int         `json:"held,omitempty"` // the hotbar slot (36-44) in its hand
 
@@ -134,8 +135,9 @@ type Bot struct {
 	stepping  bool
 	stepFrom  BlockPos
 	blocked   int
-	toSpawn   bool       // the owner killed it to bring it back at the world spawn
-	planVer   int64      // the plan changes: the page fetches it again
+	toSpawn   bool  // the owner killed it to bring it back at the world spawn
+	planVer   int64 // the plan changes: the page fetches it again
+	built     map[BlockPos]bool
 	placed    int        // blocks placed by this build
 	fight     *botFight  // what its owner chose to do on its next turn in a fight
 	lastFight *Encounter // the fight that just ended, for the page
@@ -591,6 +593,8 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		b.doFetch(w)
 	case "craft":
 		b.doCraft(w)
+	case "dig":
+		b.doDig(w)
 	case "build":
 		b.doBuild(w)
 	}
@@ -1128,7 +1132,7 @@ func (b *Bot) pickTarget(w *level.World) bool {
 	sort.Slice(cands, func(i, j int) bool { return cands[i].d < cands[j].d })
 	for i := 0; i < len(cands) && i < 4; i++ {
 		c := cands[i].p
-		path, ok := findPath(w, f, dim, func(p BlockPos) bool { return reachSafely(w, p, c, dim) }, c, true, 3000)
+		path, ok := findPath(w, f, dim, func(p BlockPos) bool { return reachSafely(w, p, c, dim) }, c, true, 3000, b.pathOpts())
 		if ok {
 			b.target, b.path = &c, path
 			b.noTarget = 0
@@ -1463,6 +1467,12 @@ func (m *BotManager) snapshot() []byte {
 			b.Items = append([]inventory.Item(nil), b.pl.Inventory.Items...)
 			b.Pos = &BotMark{X: b.pl.X, Y: b.pl.Y, Z: b.pl.Z, Dim: b.pl.Dimension}
 			b.Held = int(b.pl.HotbarSlot)
+		}
+		if b.built != nil {
+			b.Built = b.Built[:0]
+			for p := range b.built {
+				b.Built = append(b.Built, p)
+			}
 		}
 	}
 	data, err := json.MarshalIndent(botFile{Bots: m.bots, Off: m.off}, "", " ")

@@ -206,11 +206,12 @@
       <div id="palette"></div>
       <div class="row">
         <button id="toolPlace" aria-pressed="true">Place</button>
+        <button id="toolFill" aria-pressed="false" title="Fill a hole: the block you point at and everything empty under it">Fill</button>
         <button id="toolErase" aria-pressed="false">Erase</button>
         <button id="planClear">Clear plan</button>
         <button id="buildGo" class="go">Build it</button>
       </div>
-      <p class="dim" id="buildInfo">Click a block's side to plan a block there. Right-click (or Erase) takes one away.</p>
+      <p class="dim" id="buildInfo">Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined.</p>
     </div>
     <div id="view">
       <div id="stars"></div>
@@ -666,8 +667,9 @@ function savePlanSoon() {   // edits draw at once; the plan goes to the server a
 }
 function setTool(t) {
   buildTool = t;
-  $("toolPlace").setAttribute("aria-pressed", t === "place"); $("toolErase").setAttribute("aria-pressed", t === "erase");
+  for (const n of ["place", "fill", "erase"]) $("tool" + n[0].toUpperCase() + n.slice(1)).setAttribute("aria-pressed", t === n);
 }
+$("toolFill").onclick = () => setTool("fill");
 $("toolPlace").onclick = () => setTool("place");
 $("toolErase").onclick = () => setTool("erase");
 $("buildBtn").onclick = () => {
@@ -701,8 +703,8 @@ function showBuild() {
   }
   const needs = (B.needs || []).map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : " ✓")).join(", ");
   $("buildInfo").textContent = plan.size
-    ? `${plan.size} planned, ${B.left} still to build${needs ? ": " + needs : ""}. Right-click (or Erase) takes one away.`
-    : "Click a block's side to plan a block there. Right-click (or Erase) takes one away. Nothing is built until you press Build it.";
+    ? `${plan.size} planned, ${B.left} still to do${B.remove ? ` (${B.remove} to take away)` : ""}${needs ? ": " + needs : ""}. Right-click (or Erase): unplan a block, or mark a real one to take away.`
+    : "Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Nothing is built until you press Build it.";
   $("buildGo").disabled = !S.out || !B.left;
 }
 // where a click at (mx, my) would put a block (or which planned one it would take away)
@@ -712,13 +714,24 @@ function buildTarget(mx, my, erase) {
   if (p < 0) return null;
   const a = T.area, isGhost = (p & GHOST) !== 0, idx = p & (GHOST - 1);
   const x = idx % a.sx + a.x0, z = Math.floor(idx / a.sx) % a.sz + a.z0, y = Math.floor(idx / (a.sx * a.sz)) + a.y0;
-  if (erase) return isGhost ? { x, y, z, erase: true } : null;
+  if (erase) {
+    if (isGhost || (plan.get(pkey(x, y, z)) || {}).id === 0) return { x, y, z, erase: true };   // unplan it
+    const id = a.ids[idx];
+    if (CLEAR[id] && !SMALL.has(id) || id === 255 || id === 254 || id === 7) return null;
+    return { x, y, z, remove: true };   // a real block: mark it to take away
+  }
   const n = T.normals[T.info[q] >> 8 & 3];
   const t = { x: x + n[0], y: y + n[1], z: z + n[2] };
   const lx = t.x - a.x0, ly = t.y - a.y0, lz = t.z - a.z0;
   if (lx < 0 || lz < 0 || ly < 0 || lx >= a.sx || lz >= a.sz || ly >= a.sy || t.y < 1 || t.y > 126) return null;
   const here = a.ids[(ly * a.sz + lz) * a.sx + lx];
-  if (!(here === 0 || SMALL.has(here) || WATER.has(here))) return null;
+  const open = id => id === 0 || SMALL.has(id) || WATER.has(id);
+  if (!open(here)) return null;
+  if (buildTool === "fill") {   // and every empty block under it, down to the floor of the hole
+    t.cells = [{ x: t.x, y: t.y, z: t.z }];
+    for (let y = ly - 1; y >= 0 && t.y - (ly - y) >= 1 && t.cells.length < 32 && open(a.ids[(y * a.sz + lz) * a.sx + lx]); y--)
+      t.cells.push({ x: t.x, y: t.y - (ly - y), z: t.z });
+  }
   return t;
 }
 let hover = null;
@@ -735,9 +748,11 @@ function buildClick(mx, my, erase) {
   const t = buildTarget(mx, my, erase);   // exactly what the preview showed
   if (!t) return;
   if (t.erase) plan.delete(pkey(t.x, t.y, t.z));
+  else if (t.remove) plan.set(pkey(t.x, t.y, t.z), { x: t.x, y: t.y, z: t.z, id: 0 });
   else {
-    if (plan.size >= 4096) { say("A plan can have at most 4096 blocks", true); return; }
-    plan.set(pkey(t.x, t.y, t.z), { x: t.x, y: t.y, z: t.z, id: buildBlock });
+    const cells = t.cells || [t];
+    if (plan.size + cells.length > 4096) { say("A plan can have at most 4096 blocks", true); return; }
+    for (const c of cells) plan.set(pkey(c.x, c.y, c.z), { x: c.x, y: c.y, z: c.z, id: buildBlock });
   }
   urgentRaster = true; terrainDirty = true;
   savePlanSoon(); showBuild();
@@ -1142,7 +1157,7 @@ function* rasterize(area, s, k, cut) {
   const ghosts = new Uint8Array(area.sx * area.sz * area.sy);
   for (const g of plan.values()) {
     const gx = g.x - area.x0, gy = g.y - area.y0, gz = g.z - area.z0;
-    if (gx >= 0 && gz >= 0 && gy >= 0 && gx < area.sx && gz < area.sz && gy < area.sy) ghosts[(gy * area.sz + gz) * area.sx + gx] = g.id;
+    if (gx >= 0 && gz >= 0 && gy >= 0 && gx < area.sx && gz < area.sz && gy < area.sy) ghosts[(gy * area.sz + gz) * area.sx + gx] = g.id || 255;   // 255: take it away
   }
   const time = worldTime(area), L = sky(time, area.dim);
   // which area column is at view cell (u, v), for this rotation
@@ -1187,7 +1202,7 @@ function* rasterize(area, s, k, cut) {
       for (let y = 0; y <= cut; y++) {
         const idx = y * plane + c0, id = ids[idx];
         // (ghosts are checked first, below)
-        const ghost = ghosts[idx];
+        const ghost = ghosts[idx] === 255 ? 0 : ghosts[idx], removing = ghosts[idx] === 255;
         if (ghost && (id === 0 || SMALL.has(id) || WATER.has(id))) {   // a planned block not built yet
           const px = 2 * s * (u - v) + offX, py = s * (u + v) - 2 * s * y + offY;
           k_ = 2 * ((u + v) * (SY + 2) + y + 1);
@@ -1222,8 +1237,9 @@ function* rasterize(area, s, k, cut) {
             if (f === 1 && (!lOpen || leftWet)) continue;
             if (f === 2 && (!rOpen || rightWet)) continue;
           }
-          const t = texs[f][ty * TN + tx];
+          let t = texs[f][ty * TN + tx];
           if (t[3] === 0 || (id === 18 && t[3] < 0.5)) continue;
+          if (removing) t = (dx + dy) % 3 === 0 ? [255, 70, 50, 1] : [t[0] * 0.55 + 255 * 0.45, t[1] * 0.55 + 60 * 0.45, t[2] * 0.55 + 40 * 0.45, t[3]];   // marked to take away
           put((py + dy) * W + px + dx, t, infos[f], idx, water ? 0.72 : id !== 18 && t[3] < 1 ? t[3] : undefined);
         }
       }
@@ -1535,9 +1551,9 @@ function draw(now) {
   if (S.death && S.death.dim === A.dim) marker(Math.floor(S.death.x), Math.floor(S.death.y) - 1, Math.floor(S.death.z), ["r r", " r ", "r r"], { r: [230, 30, 30] });
 
   // the build preview: the cell the next click fills (yellow) or empties (red)
-  if (buildMode && hover) {
-    const sc = toScreen(hover.x + 0.5, hover.y + 1, hover.z + 0.5), px = Math.round(sc.x) - 2 * s, py = Math.round(sc.y) - s;
-    const col = hover.erase ? [255, 80, 60] : [255, 220, 80];
+  if (buildMode && hover) for (const cell of hover.cells || [hover]) {
+    const sc = toScreen(cell.x + 0.5, cell.y + 1, cell.z + 0.5), px = Math.round(sc.x) - 2 * s, py = Math.round(sc.y) - s;
+    const col = hover.erase || hover.remove ? [255, 80, 60] : [255, 220, 80];
     for (const [dx, dy] of cubePixels(s)) {
       const x = px + dx, y = py + dy;
       if (x < 0 || y < 0 || x >= W || y >= H) continue;
@@ -1675,6 +1691,7 @@ function clickMap(e) {
   add("Walk here", () => order("goto", [String(wx), String(CLEAR[id] ? wy : wy + 1), String(wz)]));
   const near = (S.nearby || []).find(n => n.id === id || (id === 74 && n.id === 73));
   if (near) add(`Mine ${near.name} x16`, () => order("mine", [near.name.replace(/ /g, "_"), "16"]), "go");
+  if ((!CLEAR[id] || SMALL.has(id)) && id !== 255 && id !== 254 && id !== 7) add("Mine this block", () => order("dig", [String(wx), String(wy), String(wz)]), "go");
   if (id === 54) add("Make this home", () => order("sethome", [String(wx), String(wy), String(wz)]), "go");
   add("Close", () => {});
   menu.hidden = false;

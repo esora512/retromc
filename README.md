@@ -74,6 +74,10 @@ On the bot page fights are truly turn-based: on its turn the bot waits (up to 30
 
 Building: press **Build** on the map, pick a block, and click the side of a block to plan one there (right-click takes one away). Nothing is built until you press **Build it** (or `/bot build`): then the bot places the plan from what's in its bag, lowest layer first, at about 5 blocks a second, through the normal block placement code. It stops when it runs out of materials (and says what's missing) or when what's left would float. It can be attacked while it builds.
 
+**Fill** plans the block you point at and every empty block under it, for filling holes. Right-clicking (or **Erase** on) a real block marks it to be taken away; the bot mines those first, top down. It only removes natural blocks and blocks it built itself, never chests, signs, claimed blocks or anything next to water or lava. Outside build mode, clicking a block offers **Mine this block** (`/bot dig x y z`), with the same rules.
+
+Underground the bot digs its way down to where it has to build, never through what it built, and climbs back out of a shaft by jumping and putting a block (dirt, cobblestone, netherrack or stone from its bag) under itself.
+
 Kill switch (players with the ban permission): `/bots off` calls every bot back and lets none out until `/bots on` (it stays off across restarts); `/bots stop <player>` calls one player's bot back; `/bots status` lists the bots that are out.
 
 Limits: one bot per account, one running bot per IP address, 10 bots on the server. Bots keep their chunks loaded and are saved in `saves/bots.json`; the ones that were out come back after a restart. Behind your own reverse proxy, set `BOT_WEB_TRUST_PROXY=1` so the IP limit uses `X-Forwarded-For`.

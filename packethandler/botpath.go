@@ -158,8 +158,11 @@ func touching(feet, t BlockPos) bool {
 func moveCells(c, n BlockPos) (cells []BlockPos, ground BlockPos, digOK bool) {
 	dy := n.Y - c.Y
 	ground = n.add(0, -1, 0)
-	if n.X == c.X && n.Z == c.Z { // dig straight down
-		return []BlockPos{n}, ground, true
+	if n.X == c.X && n.Z == c.Z {
+		if dy == 1 { // pillar up: room for its head, and it stands on a block put where its feet were
+			return []BlockPos{n.add(0, 1, 0)}, c, true
+		}
+		return []BlockPos{n}, ground, true // dig straight down
 	}
 	switch dy {
 	case 1:
@@ -194,10 +197,23 @@ func (h *nodeHeap) Pop() any          { old := *h; n := old[len(old)-1]; *h = ol
 
 var fourWays = [4][2]int32{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
 
+// pathOpts: what else the bot can do on its way
+type pathOpts struct {
+	keep   func(BlockPos) bool // blocks it must not dig through, like what it built (may be nil)
+	pillar bool                // it has blocks to jump up on (a block placed under itself), to climb out of a shaft
+}
+
 // findPath returns the steps (start not included) to a place where goal is true, heading for target
-func findPath(w *level.World, start BlockPos, dim int32, goal func(BlockPos) bool, target BlockPos, allowDig bool, maxNodes int) ([]BlockPos, bool) {
+func findPath(w *level.World, start BlockPos, dim int32, goal func(BlockPos) bool, target BlockPos, allowDig bool, maxNodes int, o pathOpts) ([]BlockPos, bool) {
+	keep := o.keep
+	// when it may dig, a step costs a few times a block of distance, so lean on the distance more
+	// (not the shortest way, but it finds one deep underground before running out of tries)
+	weight := 1.0
+	if allowDig {
+		weight = 2.5
+	}
 	h := func(p BlockPos) float64 {
-		return float64(abs32(p.X-target.X) + abs32(p.Y-target.Y) + abs32(p.Z-target.Z))
+		return weight * float64(abs32(p.X-target.X)+abs32(p.Y-target.Y)+abs32(p.Z-target.Z))
 	}
 	open := &nodeHeap{}
 	best := map[BlockPos]*pathNode{}
@@ -219,7 +235,7 @@ func findPath(w *level.World, start BlockPos, dim int32, goal func(BlockPos) boo
 			return c, c >= 0
 		}
 		c := -1.0
-		if diggable(w, p, dim) {
+		if diggable(w, p, dim) && (keep == nil || !keep(p)) {
 			c = 1 + float64(digTicks(b.TypeId, inventory.Item{TypeId: constants.StonePickaxe.Value}))/8
 		}
 		digCost[p] = c
@@ -231,7 +247,11 @@ func findPath(w *level.World, start BlockPos, dim int32, goal func(BlockPos) boo
 			return
 		}
 		cells, ground, digOK := moveCells(cur.p, n)
-		if !solidGround(blockAt(w, ground, dim)) {
+		if ground == cur.p { // pillar up: the block goes where it stands now
+			if !o.pillar {
+				return
+			}
+		} else if !solidGround(blockAt(w, ground, dim)) {
 			return
 		}
 		cost := 1 + extra
@@ -281,6 +301,9 @@ func findPath(w *level.World, start BlockPos, dim int32, goal func(BlockPos) boo
 		if allowDig {
 			try(cur, cur.p.add(0, -1, 0), 0.5)
 		}
+		if allowDig && o.pillar { // (only where it may dig too, so it doesn't leave towers on the surface)
+			try(cur, cur.p.add(0, 1, 0), 1.5)
+		}
 	}
 	return nil, false
 }
@@ -301,9 +324,10 @@ func (b *Bot) walkTo(w *level.World, goal func(BlockPos) bool, target BlockPos) 
 		if goal(f) {
 			return navArrived
 		}
-		path, ok := findPath(w, f, dim, goal, target, b.Task.Kind == "mine", 4000)
+		o := b.pathOpts()
+		path, ok := findPath(w, f, dim, goal, target, b.Task.Kind == "mine", 4000, o)
 		if !ok && b.Task.Kind != "mine" {
-			path, ok = findPath(w, f, dim, goal, target, true, 4000)
+			path, ok = findPath(w, f, dim, goal, target, true, 6000, o)
 		}
 		if !ok || len(path) == 0 {
 			return navFailed
@@ -340,14 +364,18 @@ func (b *Bot) step(w *level.World) bool {
 			return false // knocked off the path
 		}
 		cells, ground, digOK := moveCells(c, n)
-		if !solidGround(blockAt(w, ground, dim)) {
+		if ground == c {
+			if b.pillarBlock() == 0 {
+				return false
+			}
+		} else if !solidGround(blockAt(w, ground, dim)) {
 			return false
 		}
 		for _, cell := range cells {
 			if passable(w, cell, dim) {
 				continue
 			}
-			if !digOK || !diggable(w, cell, dim) {
+			if !digOK || !diggable(w, cell, dim) || b.keep(cell) {
 				return false
 			}
 			b.status = strings.Replace(b.status, "Walking", "Tunnelling", 1)
@@ -364,7 +392,11 @@ func (b *Bot) step(w *level.World) bool {
 	horizontalDone := math.Abs(tx-x) < 1e-6 && math.Abs(tz-z) < 1e-6
 	switch {
 	case n.Y > c.Y && y < ty: // up first (a jump), then across
-		y = math.Min(ty, y+0.3)
+		if n.X == c.X && n.Z == c.Z {
+			y = math.Min(ty, y+0.12) // a jump to put a block under itself takes a moment
+		} else {
+			y = math.Min(ty, y+0.3)
+		}
 	case n.Y < c.Y && horizontalDone: // across first, then down
 		y = math.Max(ty, y-0.35)
 	default:
@@ -381,6 +413,12 @@ func (b *Bot) step(w *level.World) bool {
 	b.place(x, y, z)
 	b.anim = "walk"
 	if math.Abs(tx-x) < 1e-6 && math.Abs(tz-z) < 1e-6 && math.Abs(ty-y) < 1e-6 {
+		if n == c.add(0, 1, 0) && passable(w, c, dim) { // at the top of the jump: the block under it
+			if id := b.pillarBlock(); id == 0 || !b.placeBlock(w, c, id, 0) {
+				b.stepping = false // nothing to stand on: it drops back
+				return false
+			}
+		}
 		b.stepping = false
 		b.path = b.path[1:]
 		b.blocked = 0

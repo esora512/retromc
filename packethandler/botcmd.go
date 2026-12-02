@@ -206,6 +206,19 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		return b.fightOrder(w, cmd, args)
 	case "build":
 		return b.Build(w)
+	case "dig":
+		if len(args) < 3 {
+			return "", fmt.Errorf("dig x y z")
+		}
+		var c [3]int
+		for i := range c {
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				return "", fmt.Errorf("dig x y z")
+			}
+			c[i] = n
+		}
+		return b.Dig(w, BlockPos{int32(c[0]), int32(c[1]), int32(c[2])})
 	case "craft":
 		if len(args) == 0 {
 			return "", fmt.Errorf("craft what?")

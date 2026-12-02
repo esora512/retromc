@@ -65,7 +65,7 @@ func (b *Bot) SetPlan(w *level.World, blocks []PlanBlock) error {
 	seen := map[BlockPos]bool{}
 	clean := make([]PlanBlock, 0, len(blocks))
 	for _, p := range blocks {
-		if !buildable(p.Id) || p.Y < 1 || p.Y > 126 || math.Abs(float64(p.X)-x) > botPlanReach || math.Abs(float64(p.Z)-z) > botPlanReach {
+		if (p.Id != 0 && !buildable(p.Id)) || p.Y < 1 || p.Y > 126 || math.Abs(float64(p.X)-x) > botPlanReach || math.Abs(float64(p.Z)-z) > botPlanReach {
 			continue
 		}
 		k := BlockPos{p.X, p.Y, p.Z}
@@ -83,8 +83,11 @@ func (b *Bot) SetPlan(w *level.World, blocks []PlanBlock) error {
 func (b *Bot) planLeft(w *level.World) []PlanBlock {
 	var left []PlanBlock
 	for _, p := range b.Plan {
-		if w.IsLoaded(p.X, p.Z, b.PlanDim) && w.GetBlock(p.X, byte(p.Y), p.Z, b.PlanDim).TypeId == p.Id {
-			continue
+		if w.IsLoaded(p.X, p.Z, b.PlanDim) {
+			id := w.GetBlock(p.X, byte(p.Y), p.Z, b.PlanDim).TypeId
+			if id == p.Id || p.Id == 0 && replaceable(id) && id != 8 && id != 9 { // built, or removed
+				continue
+			}
 		}
 		left = append(left, p)
 	}
@@ -178,7 +181,8 @@ func (b *Bot) Build(w *level.World) (string, error) {
 	if len(left) == 0 {
 		return "", fmt.Errorf("it's all built already")
 	}
-	if miss := b.missingFor(left); len(miss) == len(materialsOf(left)) {
+	if mats := materialsOf(left); len(mats) > 0 && len(b.missingFor(left)) == len(mats) && !hasRemovals(left) {
+		miss := b.missingFor(left)
 		return "", fmt.Errorf("it has none of the blocks: needs %s", formatNeeds(miss))
 	}
 	b.setTask(BotTask{Kind: "build"})
@@ -190,7 +194,9 @@ func (b *Bot) Build(w *level.World) (string, error) {
 func materialsOf(left []PlanBlock) map[int16]int {
 	n := map[int16]int{}
 	for _, p := range left {
-		n[int16(p.Id)]++
+		if p.Id != 0 { // removing needs no materials
+			n[int16(p.Id)]++
+		}
 	}
 	return n
 }
@@ -229,9 +235,44 @@ func (b *Bot) doBuild(w *level.World) {
 		return
 	}
 	f := b.feet()
-	var todo []PlanBlock
+	// first take away what's marked for removal, top down (so nothing falls on it)
+	var removals []BlockPos
 	blocked := 0
 	for _, p := range left {
+		if t := (BlockPos{p.X, p.Y, p.Z}); p.Id == 0 {
+			if b.mayRemove(w, t) == "" && b.failed[t] < 3 {
+				removals = append(removals, t)
+			} else {
+				blocked++
+			}
+		}
+	}
+	if len(removals) > 0 {
+		sort.Slice(removals, func(i, j int) bool {
+			if removals[i].Y != removals[j].Y {
+				return removals[i].Y > removals[j].Y
+			}
+			return abs32(removals[i].X-f.X)+abs32(removals[i].Z-f.Z) < abs32(removals[j].X-f.X)+abs32(removals[j].Z-f.Z)
+		})
+		t := removals[0]
+		b.status = fmt.Sprintf("Building: removing, %d left", len(left))
+		if !reachToDig(w, f, t, dim) {
+			if b.walkTo(w, func(q BlockPos) bool { return reachToDig(w, q, t, dim) }, t) == navFailed {
+				b.failed[t]++
+			}
+			return
+		}
+		if b.removeAt(w, t) {
+			b.placed++
+			b.wait = 3
+		}
+		return
+	}
+	var todo []PlanBlock
+	for _, p := range left {
+		if p.Id == 0 {
+			continue
+		}
 		t := BlockPos{p.X, p.Y, p.Z}
 		switch {
 		case !replaceable(blockAt(w, t, dim).TypeId), b.failed[t] >= 3:
@@ -246,7 +287,7 @@ func (b *Bot) doBuild(w *level.World) {
 		if miss := b.missingFor(left); len(miss) > 0 {
 			stop("out of materials, needs " + formatNeeds(miss))
 		} else if blocked == len(left) {
-			stop("something's in the way of what's left")
+			stop("what's left is in the way, or blocks it may not remove (only natural ones and its own)")
 		} else {
 			stop("what's left would float (nothing to place it against)")
 		}
@@ -272,6 +313,7 @@ func (b *Bot) doBuild(w *level.World) {
 	}
 	b.anim = "mine"
 	if b.placeBlock(w, t, int16(p.Id), 0) {
+		b.markBuilt(t)
 		b.placed++
 		b.Stats.Placed++
 		b.wait = 3 // about 5 blocks a second, like a player
@@ -285,7 +327,8 @@ type BuildView struct {
 	Ver     int64         `json:"ver"`
 	Total   int           `json:"total"`
 	Left    int           `json:"left"`
-	Needs   []BotItemView `json:"needs"` // per block kind: Count = still needed, Slot = in the bag
+	Needs   []BotItemView `json:"needs"`  // per block kind: Count = still needed, Slot = in the bag
+	Remove  int           `json:"remove"` // blocks still to take away
 	Palette []BotItemView `json:"palette"`
 }
 
@@ -303,6 +346,11 @@ func (b *Bot) buildView(w *level.World) BuildView {
 	}
 	left := b.planLeft(w)
 	v.Left = len(left)
+	for _, p := range left {
+		if p.Id == 0 {
+			v.Remove++
+		}
+	}
 	for id, n := range materialsOf(left) {
 		v.Needs = append(v.Needs, BotItemView{Id: id, Name: itemName(id, 0), Count: byte(min(n, 255)), Slot: b.bagCount(id)})
 	}
@@ -312,3 +360,176 @@ func (b *Bot) buildView(w *level.World) BuildView {
 
 // PlanCopy: the plan and its version, for the page
 func (b *Bot) PlanCopy() ([]PlanBlock, int64) { return append([]PlanBlock{}, b.Plan...), b.planVer }
+
+// ---------------------------------------------------------------- removing blocks
+
+// builtSet: the blocks this bot placed itself (it may take those away again)
+func (b *Bot) builtSet() map[BlockPos]bool {
+	if b.built == nil {
+		b.built = map[BlockPos]bool{}
+		for _, p := range b.Built {
+			b.built[p] = true
+		}
+	}
+	return b.built
+}
+
+func (b *Bot) markBuilt(p BlockPos) {
+	if s := b.builtSet(); len(s) < 50000 {
+		s[p] = true
+	}
+}
+
+// natural small things it may clear away (plants, snow)
+var botClearable = map[byte]bool{6: true, 18: true, 31: true, 32: true, 37: true, 38: true, 39: true, 40: true, 78: true, 81: true, 83: true}
+
+// mayRemove: why the bot may not remove the block at p ("" = it may). Natural blocks and blocks it built itself
+// only, so the page can't be used to take apart other people's builds.
+func (b *Bot) mayRemove(w *level.World, p BlockPos) string {
+	dim := b.pl.Dimension
+	blk := blockAt(w, p, dim)
+	switch {
+	case blk.TypeId == 0:
+		return "there's nothing there"
+	case blk.IsFluid():
+		return "it can't pick up water or lava"
+	case blk.TypeId == 7:
+		return "bedrock can't be broken"
+	case interactive(blk.TypeId) || blk.TypeId == 52 || blk.TypeId == 63 || blk.TypeId == 68:
+		return "it leaves chests, furnaces, doors, signs and the like alone"
+	case p.Y < 1 || p.Y > 126:
+		return "that's out of reach"
+	case w.IsClaimed(p.X, p.Y, p.Z, dim):
+		return "that block is in a claim"
+	}
+	for _, d := range sixSides {
+		if isLiquid(w, p.add(d[0], d[1], d[2]), dim) {
+			return "there's water or lava next to it"
+		}
+	}
+	if botCanMine(blk.TypeId) || botClearable[blk.TypeId] || b.builtSet()[p] {
+		return ""
+	}
+	return "it only removes natural blocks and blocks it built itself"
+}
+
+// keep: blocks it won't dig through on its way: what it built, and what the plan wants where it is
+func (b *Bot) keep(p BlockPos) bool {
+	if b.builtSet()[p] {
+		return true
+	}
+	if b.Task.Kind == "build" {
+		for _, q := range b.Plan {
+			if q.Id != 0 && q.X == p.X && q.Y == p.Y && q.Z == p.Z {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pillarBlock: a common block it can jump up on (0: none in the bag)
+func (b *Bot) pillarBlock() int16 {
+	for _, id := range []int16{3, 4, 87, 1} {
+		if b.bagCount(id) > 0 {
+			return id
+		}
+	}
+	return 0
+}
+
+func (b *Bot) pathOpts() pathOpts { return pathOpts{keep: b.keep, pillar: b.pillarBlock() != 0} }
+
+// reachToDig: standing at feet, the bot can mine t (close enough, not where it stands, and not its own floor over a drop)
+func reachToDig(w *level.World, feet, t BlockPos, dim int32) bool {
+	if t == feet || t == feet.add(0, 1, 0) {
+		return false
+	}
+	if t == feet.add(0, -1, 0) {
+		return solidGround(blockAt(w, t.add(0, -1, 0), dim))
+	}
+	return canReachToPlace(feet, t)
+}
+
+// removeAt works on removing the block at t; true once it's gone
+func (b *Bot) removeAt(w *level.World, t BlockPos) bool {
+	blk := blockAt(w, t, b.pl.Dimension)
+	if blk.TypeId == 0 {
+		return true
+	}
+	if passableBlock(blk) { // a flower, snow...: one hit
+		b.lookAt(float64(t.X)+0.5, float64(t.Y)+0.5, float64(t.Z)+0.5)
+		handleMineBlockPacket(b.pl.Connection, packets.MineBlockPacket{Status: 0, X: t.X, Y: byte(t.Y), Z: t.Z, Face: 1}, w, b.pl)
+		handleMineBlockPacket(b.pl.Connection, packets.MineBlockPacket{Status: 2, X: t.X, Y: byte(t.Y), Z: t.Z, Face: 1}, w, b.pl)
+		delete(b.builtSet(), t)
+		return true
+	}
+	if b.digAt(w, t) {
+		delete(b.builtSet(), t)
+		return true
+	}
+	return false
+}
+
+// Dig: the order to mine one particular block
+func (b *Bot) Dig(w *level.World, t BlockPos) (string, error) {
+	if why := b.mayRemove(w, t); why != "" {
+		return "", fmt.Errorf("%s", why)
+	}
+	x, _, z, _ := b.where()
+	if math.Hypot(float64(t.X)-x, float64(t.Z)-z) > 64 {
+		return "", fmt.Errorf("that's too far, pick something within 64 blocks")
+	}
+	resume := b.Task
+	b.setTask(BotTask{Kind: "dig", Goal: t})
+	if resume.Kind == "mine" || resume.Kind == "build" {
+		b.resume = &resume
+	}
+	name := blockName(blockAt(w, t, b.pl.Dimension).TypeId)
+	b.event("Going to mine the %s at %d %d %d", name, t.X, t.Y, t.Z)
+	return "Going to mine it", nil
+}
+
+// doDig: the task part of mining one block
+func (b *Bot) doDig(w *level.World) {
+	t := b.Task.Goal
+	finish := func() {
+		resume := b.resume
+		b.setTask(BotTask{})
+		if resume != nil {
+			b.setTask(*resume)
+		}
+	}
+	if blockAt(w, t, b.pl.Dimension).TypeId == 0 {
+		finish()
+		return
+	}
+	if why := b.mayRemove(w, t); why != "" {
+		b.event("Left the block at %d %d %d: %s", t.X, t.Y, t.Z, why)
+		finish()
+		return
+	}
+	name := blockName(blockAt(w, t, b.pl.Dimension).TypeId)
+	b.status = "Mining the " + name
+	if !reachToDig(w, b.feet(), t, b.pl.Dimension) {
+		if b.walkTo(w, func(q BlockPos) bool { return reachToDig(w, q, t, b.pl.Dimension) }, t) == navFailed {
+			b.event("Couldn't get to the %s at %d %d %d", name, t.X, t.Y, t.Z)
+			finish()
+		}
+		return
+	}
+	if b.removeAt(w, t) {
+		b.event("Mined the %s at %d %d %d", name, t.X, t.Y, t.Z)
+		b.wait = 10 // let the drop land and be picked up
+		finish()
+	}
+}
+
+func hasRemovals(left []PlanBlock) bool {
+	for _, p := range left {
+		if p.Id == 0 {
+			return true
+		}
+	}
+	return false
+}
