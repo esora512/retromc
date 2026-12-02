@@ -91,7 +91,10 @@
   .pal b { position: absolute; right: 0; bottom: -2px; font-weight: normal; font-size: calc(7 * var(--u)); text-shadow: var(--u) var(--u) 0 var(--shadow); }
   .pal.sel { outline: calc(2 * var(--u)) solid var(--gold); outline-offset: calc(-1 * var(--u)); }
   .pal.none { opacity: .55; }
-  #view.building { cursor: crosshair; }
+  #view.building, #view.selecting { cursor: crosshair; }
+  #areaBar { align-items: center; margin-bottom: calc(3 * var(--u)); }
+  #areaBar input { width: calc(30 * var(--u)); }
+  #areaInfo { flex: 1 1 auto; }
   #mapbar { display: flex; gap: calc(3 * var(--u)); flex-wrap: wrap; align-items: center; }
   #mapbar .sp { flex: 1; }
   #mapbar button { min-width: calc(20 * var(--u)); }
@@ -202,6 +205,7 @@
       <button id="sideBtn" aria-pressed="false" title="A cross-section through the bot, seen from the side (like Terraria): good for digging down">Side view</button>
       <button id="followBtn" aria-pressed="true">Follow</button>
       <button id="buildBtn" aria-pressed="false" title="Draw what the bot should build">Build</button>
+      <button id="areaBtn" aria-pressed="false" title="Drag over the blocks the bot should mine">Mine area</button>
       <span class="sp"></span>
       <span class="dim" id="coords"></span>
     </div>
@@ -217,6 +221,13 @@
         <button id="buildGo" class="go">Build it</button>
       </div>
       <p class="dim" id="buildInfo">Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time.</p>
+    </div>
+    <div id="areaBar" class="row" hidden>
+      <span class="dim" id="areaInfo"></span>
+      <label class="dim" for="areaDepth" id="areaDepthLabel">layers deep</label>
+      <input id="areaDepth" type="number" min="1" max="16" value="1">
+      <button id="areaGo" class="go" disabled>Mine it</button>
+      <button id="areaCancel">Clear</button>
     </div>
     <div id="view">
       <div id="stars"></div>
@@ -520,7 +531,7 @@ function showState() {
     sel.value = list.some(n => n.name === keep) ? keep : list.length ? list[0].name : "";
   }
   $("view").classList.toggle("nether", S.dim === -1);
-  showFight(); showChat(); showCraft(); showBuild(); showBag(); showChest(); showStats(); showLog();
+  showFight(); showChat(); showCraft(); showBuild(); showArea(); showBag(); showChest(); showStats(); showLog();
 }
 
 function drawHearts(hp) {
@@ -710,6 +721,7 @@ $("toolPlace").onclick = () => setTool("place");
 $("toolErase").onclick = () => setTool("erase");
 $("buildBtn").onclick = () => {
   buildMode = !buildMode;
+  if (buildMode && areaMode) setAreaMode(false);
   $("buildBtn").setAttribute("aria-pressed", buildMode);
   $("buildBar").hidden = !buildMode;
   $("view").classList.toggle("building", buildMode);
@@ -1748,6 +1760,19 @@ function draw(now) {
     }
   }
   // outside building: the block under the pointer, and the one whose menu is open, get an outline
+  // the area being picked (bright) or mined (dim), orange
+  for (const [box, a] of [[S.out && S.area && !areaSel ? S.area : null, 0.3], [areaBox(), 0.55]]) {
+    if (!box) continue;
+    for (const cell of boxShown(box, false).slice(0, 2048)) {
+      const sc = toScreen(cell.x + 0.5, cell.y + 1, cell.z + 0.5), px = Math.round(sc.x) - 2 * s, py = Math.round(sc.y) - s;
+      for (const [dx, dy, edge] of cubeEdges(s)) {
+        const x = px + dx, y = py + dy;
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const q = y * W + x, k = edge ? Math.min(1, a + 0.35) : a;
+        fd[q*4] = fd[q*4] * (1 - k) + 255 * k; fd[q*4+1] = fd[q*4+1] * (1 - k) + 150 * k; fd[q*4+2] = fd[q*4+2] * (1 - k) + 40 * k;
+      }
+    }
+  }
   const outlined = !$("menu").hidden && selected ? selected : !buildMode && !drag ? pointed : null;
   if (placeAt && !buildMode && !drag && $("menu").hidden) {   // where a right-click puts the held block: a faint yellow cube
     const sc = toScreen(placeAt.x + 0.5, placeAt.y + 1, placeAt.z + 0.5), px = Math.round(sc.x) - 2 * s, py = Math.round(sc.y) - s;
@@ -1818,6 +1843,14 @@ let drag = null;
 const mapXY = e => { const r = viewEl.getBoundingClientRect(); return [Math.floor((e.clientX - r.left - lastTx) / view.zoom), Math.floor((e.clientY - r.top - lastTy) / view.zoom)]; };
 viewEl.addEventListener("pointerdown", e => {
   if (e.target.closest("#menu")) return;
+  if (areaMode && e.button === 0) {   // selecting an area to mine
+    const p = areaPoint(e);
+    if (p) {
+      areaSel = { a: p, b: p, side: !!view.side, o: orient(), D: view.side ? sliceD() : 0 };
+      drag = { sel: true }; viewEl.setPointerCapture(e.pointerId); showArea();
+      return;
+    }
+  }
   if (view.side && buildMode && e.shiftKey) {   // a rectangle in the slice
     const erase = e.button === 2 || buildTool === "erase", start = sideCellAt(e);
     if (start) { drag = { rect: true, side: true, start, erase, cells: [] }; viewEl.setPointerCapture(e.pointerId); return; }
@@ -1835,6 +1868,7 @@ viewEl.addEventListener("pointerdown", e => {
 });
 viewEl.addEventListener("pointermove", e => {
   if (!drag) return;
+  if (drag.sel) { const p = areaEnd(e, areaSel.a); if (p) { areaSel.b = p; showArea(); } return; }
   if (drag.rect && drag.side) {
     const end = sideCellAt(e);
     if (end) { drag.cells = sideRect(drag.start, end, drag.erase); hover = { ...drag.start.w, cells: drag.cells, remove: drag.erase }; }
@@ -1864,9 +1898,11 @@ viewEl.addEventListener("pointermove", e => {
 viewEl.addEventListener("pointerup", e => {
   viewEl.classList.remove("dragging");
   const d = drag; drag = null;
+  if (d && d.sel) return;
   if (d && d.rect && d.side) { const end = sideCellAt(e); applyRect(end ? sideRect(d.start, end, d.erase) : d.cells); hover = null; return; }
   if (d && d.rect) { const [mx, my] = mapXY(e); applyRect(rectCells(d.start, mx, my, d.erase)); hover = null; return; }
   if (!d || d.moved) { if (d && d.moved) { view.follow = false; $("followBtn").setAttribute("aria-pressed", "false"); } return; }
+  if (areaMode) return;   // (a right-click there moves the map only)
   if (view.side) sideClick(e); else clickMap(e);
 });
 $("followBtn").onclick = () => { view.follow = true; $("followBtn").setAttribute("aria-pressed", "true"); };
@@ -2063,6 +2099,15 @@ function drawSide(dt) {
     sg.fillStyle = "rgba(90,170,255,0.25)"; sg.fillRect(X, Yp, cw, cw);
     sg.strokeStyle = "rgba(190,225,255,0.9)"; sg.lineWidth = 1; sg.strokeRect(X + 0.5, Yp + 0.5, cw - 1, cw - 1);
   }
+  // the area being picked (bright) or mined (dim)
+  for (const [box, a] of [[S.out && S.area && !areaSel ? S.area : null, 0.25], [areaBox(), 0.45]]) {
+    if (!box) continue;
+    for (const cell of boxShown(box, true)) {
+      const H = toCell(o, cell[o.h]), X = sx(H), Yp = sy(cell.y + 1), cw = sx(H + 1) - X;
+      sg.fillStyle = `rgba(255,150,40,${a})`; sg.fillRect(X, Yp, cw, cw);
+      sg.strokeStyle = "rgba(255,170,60,0.9)"; sg.lineWidth = 1; sg.strokeRect(X + 0.5, Yp + 0.5, cw - 1, cw - 1);
+    }
+  }
   // the path ahead, and the block being dug
   if (S.out) for (const p of S.path || []) if (p[o.d] === D) {
     const H = toCell(o, p[o.h]); sg.fillStyle = "#ffe65a"; sg.fillRect(sx(H) + c / 2 - 2, sy(p.y) - 4, 4, 4);
@@ -2213,6 +2258,78 @@ function setSide(on) {
   showCut(); saveView();
 }
 $("sideBtn").onclick = () => setSide(!view.side);
+
+
+// ---------------------------------------------------------------- mining an area
+// Mine area: drag over blocks (on the map, on one layer; in the side view, in the slice), say how deep, and the
+// bot mines the box top layer first, row by row (a lawnmower sweep), so it hardly has to walk.
+let areaMode = false, areaSel = null;   // areaSel: two corners, and where they were picked (map layer or side slice)
+function setAreaMode(on) {
+  areaMode = on;
+  $("areaBtn").setAttribute("aria-pressed", on);
+  viewEl.classList.toggle("selecting", on);
+  if (on && buildMode) $("buildBtn").onclick();
+  if (!on) areaSel = null;
+  $("menu").hidden = true; showArea();
+}
+$("areaBtn").onclick = () => setAreaMode(!areaMode);
+function areaBox() {
+  if (!areaSel) return null;
+  const { a, b } = areaSel, n = Math.max(1, Math.min(16, Math.floor(+$("areaDepth").value) || 1));
+  const lo = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), z: Math.min(a.z, b.z) }, hi = { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y), z: Math.max(a.z, b.z) };
+  if (!areaSel.side) lo.y = hi.y - n + 1;   // down from the layer you picked
+  else { const o = areaSel.o, far = areaSel.D + o.ds * (n - 1); lo[o.d] = Math.min(areaSel.D, far); hi[o.d] = Math.max(areaSel.D, far); }   // into the screen
+  return { lo, hi };
+}
+const boxSize = b => (b.hi.x - b.lo.x + 1) * (b.hi.y - b.lo.y + 1) * (b.hi.z - b.lo.z + 1);
+const solidAt = (x, y, z) => { const i = areaIdx(x, y, z); if (i < 0) return false; const id = A.ids[i]; return id !== 0 && id !== 254 && !WATER.has(id) && !(CLEAR[id] && !SMALL.has(id)); };
+function showArea() {
+  const job = S && S.out && S.area, box = areaBox();
+  $("areaBar").hidden = !areaMode && !job;
+  $("areaDepthLabel").textContent = areaSel && areaSel.side ? "deep (into the screen)" : "layers deep";
+  $("areaDepth").hidden = $("areaDepthLabel").hidden = $("areaGo").hidden = $("areaCancel").hidden = !areaMode;
+  if (!areaMode && job) $("areaInfo").textContent = `Mining an area: ${job.done} of ${job.want}`;
+  else if (!box) $("areaInfo").textContent = "Drag over the blocks to mine (right-drag moves the map)." + (job ? ` Now: ${job.done} of ${job.want}.` : "");
+  else {
+    const n = boxSize(box);
+    $("areaInfo").textContent = `${box.hi.x - box.lo.x + 1} × ${box.hi.z - box.lo.z + 1} × ${box.hi.y - box.lo.y + 1}: ${n} blocks` + (n > 4096 ? " (at most 4096)" : "");
+  }
+  $("areaGo").disabled = !box || boxSize(box) > 4096 || !S || !S.out;
+}
+$("areaDepth").oninput = showArea;
+$("areaGo").onclick = () => {
+  const b = areaBox();
+  if (!b) return;
+  order("minearea", [b.lo.x, b.lo.y, b.lo.z, b.hi.x, b.hi.y, b.hi.z].map(String));
+  setAreaMode(false);
+};
+$("areaCancel").onclick = () => { areaSel = null; showArea(); };
+function areaPoint(e) {   // the block under the pointer, to start a selection on
+  if (view.side) { const c = sideCellAt(e); return c && c.i >= 0 ? { x: c.w.x, y: c.w.y, z: c.w.z } : null; }
+  const [mx, my] = mapXY(e);
+  return blockAtPixel(mx, my);
+}
+function areaEnd(e, start) {   // the other corner: on the first one's layer (map) or slice (side view)
+  if (view.side) { const c = sideCellAt(e); return c ? { x: c.w.x, y: c.w.y, z: c.w.z } : null; }
+  const [mx, my] = mapXY(e), c = T && screenToCell(mx, my, start.y - T.area.y0);
+  return c ? { x: c.x, y: start.y, z: c.z } : null;
+}
+// the blocks of a box to show: on the map the top one still there in each column, in the side view those in the slice
+function boxShown(box, side) {
+  const out = [];
+  if (side) {
+    const o = orient(), D = sliceD();
+    if (D < box.lo[o.d] || D > box.hi[o.d]) return out;
+    for (let y = box.hi.y; y >= box.lo.y; y--) for (let h = box.lo[o.h]; h <= box.hi[o.h]; h++) {
+      const w = { y }; w[o.h] = h; w[o.d] = D;
+      if (solidAt(w.x, w.y, w.z)) out.push(w);
+    }
+    return out;
+  }
+  for (let x = box.lo.x; x <= box.hi.x; x++) for (let z = box.lo.z; z <= box.hi.z; z++)
+    for (let y = box.hi.y; y >= box.lo.y; y--) if (solidAt(x, y, z)) { out.push({ x, y, z }); break; }
+  return out;
+}
 
 // ---------------------------------------------------------------- go
 let pollGen = 0;

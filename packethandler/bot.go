@@ -134,8 +134,10 @@ type Bot struct {
 	noTarget               int
 	stepping               bool
 	stepFrom               BlockPos
-	ownStation             *BlockPos // a crafting table or furnace it put down for the job at hand (it takes it back after)
-	stationsAt             int64     // when it last looked for a crafting table and furnace nearby (for the page)
+	ownStation             *BlockPos  // a crafting table or furnace it put down for the job at hand (it takes it back after)
+	mineArea               []BlockPos // an area to mine, in the order it goes through it
+	areaLo, areaHi         BlockPos
+	stationsAt             int64 // when it last looked for a crafting table and furnace nearby (for the page)
 	tableNear, furnaceNear bool
 	blocked                int
 	toSpawn                bool  // the owner killed it to bring it back at the world spawn
@@ -602,6 +604,8 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		b.doPlace(w)
 	case "hunt":
 		b.doHunt(w)
+	case "area":
+		b.doArea(w)
 	case "build":
 		b.doBuild(w)
 	case "smelt":

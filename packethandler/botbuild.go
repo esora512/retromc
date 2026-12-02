@@ -557,6 +557,7 @@ func (b *Bot) doDig(w *level.World) {
 		b.clearNav()
 	}
 }
+
 // seenName: what the block at t is, if it can be seen (touches air); inside the rock it's just "block", so
 // digging orders can't be used as an x-ray
 func (b *Bot) seenName(w *level.World, t BlockPos) string {
@@ -565,7 +566,6 @@ func (b *Bot) seenName(w *level.World, t BlockPos) string {
 	}
 	return blockName(blockAt(w, t, b.pl.Dimension).TypeId)
 }
-
 
 // Place: the order to put the block it holds at t (one block, without a plan)
 func (b *Bot) Place(w *level.World, t BlockPos) (string, error) {
@@ -634,6 +634,145 @@ func (b *Bot) doPlace(w *level.World) {
 	} else {
 		finish("Couldn't put %s at %d %d %d", name, t.X, t.Y, t.Z)
 	}
+}
+
+// ---------------------------------------------------------------- mining an area
+
+const botAreaMax = 4096 // blocks in one area
+
+// MineArea: dig out the box between two corners. The order is a lawnmower sweep (boustrophedon): the top layer
+// first, so nothing falls into what it dug and it always stands on the layer it works on; in a layer row by row
+// along the longer side, every other row the other way round, so the next block is always next to the last one.
+func (b *Bot) MineArea(w *level.World, a, c BlockPos) (string, error) {
+	lo := BlockPos{min(a.X, c.X), max(1, min(a.Y, c.Y)), min(a.Z, c.Z)}
+	hi := BlockPos{max(a.X, c.X), min(126, max(a.Y, c.Y)), max(a.Z, c.Z)}
+	sx, sy, sz := int(hi.X-lo.X+1), int(hi.Y-lo.Y+1), int(hi.Z-lo.Z+1)
+	if sy < 1 || sx*sy*sz > botAreaMax {
+		return "", fmt.Errorf("that's too big: at most %d blocks at a time", botAreaMax)
+	}
+	x, _, z, _ := b.where()
+	if math.Hypot(float64(lo.X+hi.X)/2-x, float64(lo.Z+hi.Z)/2-z) > 64 {
+		return "", fmt.Errorf("that's too far, pick somewhere within 64 blocks")
+	}
+	alongX := sx >= sz // rows run along the longer side
+	var order []BlockPos
+	for y := hi.Y; y >= lo.Y; y-- {
+		rows, cols := sz, sx
+		if !alongX {
+			rows, cols = sx, sz
+		}
+		for r := 0; r < rows; r++ {
+			for k := 0; k < cols; k++ {
+				c := k
+				if (r+int(hi.Y-y)*rows)%2 == 1 { // every other row backwards (and on, from where the last layer ended)
+					c = cols - 1 - k
+				}
+				p := BlockPos{lo.X + int32(c), y, lo.Z + int32(r)}
+				if !alongX {
+					p = BlockPos{lo.X + int32(r), y, lo.Z + int32(c)}
+				}
+				order = append(order, p)
+			}
+		}
+	}
+	solid := 0
+	for _, p := range order {
+		if !replaceable(blockAt(w, p, b.pl.Dimension).TypeId) {
+			solid++
+		}
+	}
+	if solid == 0 {
+		return "", fmt.Errorf("there's nothing to mine there")
+	}
+	resume := b.Task
+	b.mineArea, b.areaLo, b.areaHi = order, lo, hi
+	b.setTask(BotTask{Kind: "area", Want: solid})
+	if resume.Kind == "mine" || resume.Kind == "build" {
+		b.resume = &resume
+	}
+	b.event("Mining an area of %d x %d x %d (%d blocks)", sx, sz, sy, solid)
+	return fmt.Sprintf("Mining %d blocks", solid), nil
+}
+
+// doArea works through the area in its order; Slot is how far it got, Done what it mined
+func (b *Bot) doArea(w *level.World) {
+	t, dim := &b.Task, b.pl.Dimension
+	finish := func() {
+		left := 0
+		for _, p := range b.mineArea[min(t.Slot, len(b.mineArea)):] {
+			if !replaceable(blockAt(w, p, dim).TypeId) {
+				left++
+			}
+		}
+		if left > 0 {
+			b.event("Mined %d blocks of the area; %d left (not natural, next to water or lava, or out of reach)", t.Done, left)
+		} else {
+			b.event("Mined out the area (%d blocks)", t.Done)
+		}
+		resume := b.resume
+		b.mineArea = nil
+		b.setTask(BotTask{Kind: "collect"}) // what it dropped
+		b.collected = b.bagTotal()
+		b.resume = resume
+	}
+	if b.invFull() {
+		if b.Home != nil {
+			b.event("Bag is full, heading home")
+			resume := *t
+			b.setTask(BotTask{Kind: "deposit"})
+			b.resume = &resume
+			return
+		}
+		b.event("Bag is full and there's no home chest, stopping")
+		finish()
+		return
+	}
+	// the next block still there that it may take
+	for t.Slot < len(b.mineArea) {
+		p := b.mineArea[t.Slot]
+		if !replaceable(blockAt(w, p, dim).TypeId) && b.mayRemove(w, p) == "" && b.failed[p] < 3 {
+			break
+		}
+		t.Slot++
+	}
+	if t.Slot >= len(b.mineArea) {
+		finish()
+		return
+	}
+	p := b.mineArea[t.Slot]
+	b.status = fmt.Sprintf("Mining the area (%d of %d)", t.Done, t.Want)
+	if !reachToDig(w, b.feet(), p, dim) {
+		if b.walkTo(w, func(q BlockPos) bool { return reachToDig(w, q, p, dim) }, p) == navFailed {
+			b.failed[p] += 3
+		}
+		return
+	}
+	if b.removeAt(w, p) {
+		t.Done++
+		t.Slot++
+	}
+}
+
+// AreaView: the area it's mining, for the page
+type AreaView struct {
+	Lo   BlockPos `json:"lo"`
+	Hi   BlockPos `json:"hi"`
+	Done int      `json:"done"`
+	Want int      `json:"want"`
+}
+
+func (b *Bot) areaView() *AreaView {
+	if b.mineArea == nil {
+		return nil
+	}
+	t := b.Task
+	if t.Kind != "area" && (b.resume == nil || b.resume.Kind != "area") {
+		return nil
+	}
+	if t.Kind != "area" {
+		t = *b.resume
+	}
+	return &AreaView{Lo: b.areaLo, Hi: b.areaHi, Done: t.Done, Want: t.Want}
 }
 
 func hasRemovals(left []PlanBlock) bool {

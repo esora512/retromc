@@ -340,7 +340,7 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 		if !readBody(w, r, &req) {
 			return
 		}
-		if len(req.Args) > 4 {
+		if len(req.Args) > 8 {
 			fail(w, http.StatusBadRequest, "too many arguments")
 			return
 		}

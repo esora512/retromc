@@ -206,6 +206,19 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		return b.fightOrder(w, cmd, args)
 	case "build":
 		return b.Build(w)
+	case "minearea":
+		if len(args) < 6 {
+			return "", fmt.Errorf("minearea x1 y1 z1 x2 y2 z2")
+		}
+		var c [6]int32
+		for i := range c {
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				return "", fmt.Errorf("minearea x1 y1 z1 x2 y2 z2")
+			}
+			c[i] = int32(n)
+		}
+		return b.MineArea(w, BlockPos{c[0], c[1], c[2]}, BlockPos{c[3], c[4], c[5]})
 	case "dig", "place":
 		if len(args) < 3 {
 			return "", fmt.Errorf("%s x y z", cmd)
@@ -546,8 +559,9 @@ type BotView struct {
 	Combat      *CombatView   `json:"combat,omitempty"`
 	Recipes     []RecipeView  `json:"recipes"`
 	Smelts      []SmeltView   `json:"smelts"`
-	TableNear   bool          `json:"tableNear"`   // a crafting table within reach of a walk
-	FurnaceNear bool          `json:"furnaceNear"` // a furnace within reach of a walk
+	Area        *AreaView     `json:"area,omitempty"` // the area it's mining
+	TableNear   bool          `json:"tableNear"`      // a crafting table within reach of a walk
+	FurnaceNear bool          `json:"furnaceNear"`    // a furnace within reach of a walk
 	Build       BuildView     `json:"build"`
 	BotsOff     bool          `json:"botsOff,omitempty"` // an admin switched bots off
 	Skin        []string      `json:"skin,omitempty"`
@@ -590,6 +604,7 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 	v.Combat = b.combatView()
 	v.Recipes = b.recipeViews()
 	v.Smelts = b.smeltViews()
+	v.Area = b.areaView()
 	if b.pl != nil {
 		if b.stationsAt == 0 || Bots.tick-b.stationsAt > 40 { // (a look around every 2 seconds is plenty)
 			b.stationsAt = Bots.tick
