@@ -34,7 +34,8 @@ func TestSkinSprite(t *testing.T) {
 	got := SkinSprite(img)
 	want := []string{"#643200", "#643200", "#643200", "#c89678", "#c89678", "#c89678",
 		"#c89678", "#00a0a0", "#c89678", "#c89678", "#00a0a0", "#c89678",
-		"#2828a0", "#2828a0", "#2828a0", "#2828a0", "", "#2828a0"}
+		"#2828a0", "#2828a0", "#2828a0", "#2828a0", "", "#2828a0",
+		"#c89678"} // and the hand
 	if len(got) != len(want) {
 		t.Fatalf("got %d pixels, want %d", len(got), len(want))
 	}

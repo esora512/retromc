@@ -19,7 +19,7 @@ import (
 )
 
 type skinEntry struct {
-	colors  []string  // 18 "#rrggbb" ("" = see-through), rows of 3; nil: no skin (yet)
+	colors  []string  // 18 "#rrggbb" ("" = see-through), rows of 3, then the hand; nil: no skin (yet)
 	next    time.Time // when to ask Mojang again
 	failed  int       // failed tries in a row
 	pending bool
@@ -142,7 +142,8 @@ func fetchSkin(name string) ([]string, error) {
 }
 
 // SkinSprite averages a 64x32 or 64x64 skin into the 3x6 map sprite:
-// hair, face, arm/shirt/arm (two rows), leg/legs/leg, leg/gap/leg
+// hair, face, arm/shirt/arm (two rows), leg/legs/leg, leg/gap/leg; then one more: the hand (the end of the
+// right arm), for the arm the page draws when the bot swings a tool
 func SkinSprite(img image.Image) []string {
 	b := img.Bounds()
 	if b.Dx() != 64 || (b.Dy() != 32 && b.Dy() != 64) {
@@ -204,7 +205,8 @@ func SkinSprite(img image.Image) []string {
 	}
 	out = append(out,
 		part(4, 20, 8, 26), part(4, 20, 8, 24), part(lLegX, lLegY, lLegX+4, lLegY+6),
-		part(4, 26, 8, 32), "", part(lLegX, lLegY+6, lLegX+4, lLegY+12))
+		part(4, 26, 8, 32), "", part(lLegX, lLegY+6, lLegX+4, lLegY+12),
+		part(44, 29, 48, 32))
 	return out
 }
 

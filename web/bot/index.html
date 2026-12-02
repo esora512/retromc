@@ -112,19 +112,19 @@
   #mineRow select { flex: 1 1 100%; }
   #mineRow input { flex: 1 1 0; width: calc(30 * var(--u)); }
 
-  /* the bag: Minecraft's inventory slots */
-  #recipes { display: grid; gap: calc(2 * var(--u)); max-height: calc(170 * var(--u)); overflow-y: auto; }
-  .recipe { display: grid; grid-template-columns: calc(14 * var(--u)) 1fr auto; gap: calc(4 * var(--u)); align-items: center;
-            padding: calc(2 * var(--u)); background: rgba(0,0,0,.08); }
-  .recipe canvas { width: calc(14 * var(--u)); height: calc(14 * var(--u)); image-rendering: pixelated; }
-  .recipe.no { opacity: .55; }
-  .recipe .needs { display: block; color: #3f3a3a; text-shadow: none; }
-  .recipe button { padding: calc(2 * var(--u)) calc(4 * var(--u)) calc(3 * var(--u)); }
+  /* crafting: slots, like the game's recipe book */
+  #craftPanel .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(20 * var(--u)), 1fr)); gap: 0;
+    background: #c6c6c6; padding: calc(3 * var(--u)); }
+  #craftPanel .grid:empty { display: none; }
+  #craftPanel .slot { cursor: pointer; }
+  #craftPanel .slot.no { opacity: .45; cursor: default; }
+  #craftName { min-height: 1.2em; margin: calc(2 * var(--u)) 0 0; }
   #chest { display: grid; grid-template-columns: repeat(9, 1fr); background: #c6c6c6; padding: calc(3 * var(--u));
            border: calc(2 * var(--u)) solid; border-color: #fff #555 #555 #fff; }
   #chestMenu { margin-top: calc(4 * var(--u)); align-items: center; }
   #chestName { flex: 2 1 100%; }
   #chestHint { margin-top: calc(3 * var(--u)); }
+  /* the bag: Minecraft's inventory slots */
   #bag { display: grid; grid-template-columns: repeat(9, 1fr); gap: 0; background: #c6c6c6; padding: calc(3 * var(--u));
          border: calc(2 * var(--u)) solid; border-color: #fff #555 #555 #fff; }
   .slot { position: relative; aspect-ratio: 1; background: var(--slot); border: var(--u) solid;
@@ -290,10 +290,10 @@
 
     <section class="panel" id="craftPanel">
       <div class="bagHead"><h2>Craft</h2><button id="craftAll" aria-pressed="false">Show all</button></div>
-      <div id="recipes"></div>
-      <p class="dim" id="craftHint">Tools, chests and the like need a crafting table nearby: it walks to one (or puts its own down, and picks it up after).</p>
+      <div id="recipes" class="grid"></div>
       <h2 id="smeltHead" hidden>Smelt</h2>
-      <div id="smelts"></div>
+      <div id="smelts" class="grid"></div>
+      <p class="dim" id="craftName">&nbsp;</p>
     </section>
 
     <section class="panel" id="homePanel" hidden>
@@ -552,8 +552,17 @@ const ITEMS = { 263:[[30,30,30],"lump"], 265:[[220,220,220],"bar"], 266:[[245,21
   331:[[200,20,20],"dust"], 351:[[40,70,190],"dust"], 318:[[70,70,70],"lump"], 280:[[156,122,72],"stick"],
   295:[[80,160,40],"dust"], 260:[[220,40,40],"apple"], 319:[[240,150,150],"meat"], 320:[[180,110,70],"meat"],
   297:[[200,160,80],"bar"], 332:[[240,250,250],"ball"], 337:[[160,165,180],"ball"], 348:[[245,225,140],"dust"],
-  288:[[240,240,240],"lump"], 287:[[230,230,230],"stick"], 289:[[80,80,80],"dust"], 352:[[230,230,220],"stick"] };
-const ITEMSHAPES = { lump: ["00000000","000xx000","00xmmx00","0xmmmmx0","0xmmmmx0","00xmmx00","000xx000","00000000"],
+  288:[[240,240,240],"lump"], 287:[[230,230,230],"stick"], 289:[[80,80,80],"dust"], 352:[[230,230,220],"stick"],
+  324:[[160,120,70],"door"], 330:[[200,200,205],"door"], 323:[[180,140,85],"sign"], 281:[[140,100,60],"bowl"],
+  325:[[200,200,205],"bucket"], 333:[[150,110,60],"boat"], 355:[[190,40,40],"bed"] };
+const ITEMSHAPES = {
+  door:   ["00mmmm00","00mxxm00","00mmmm00","00mxxm00","00mmxm00","00mxxm00","00mmmm00","00000000"],
+  sign:   ["mmmmmmm0","mxxxxxm0","mxxxxxm0","mmmmmmm0","000h0000","000h0000","000h0000","00000000"],
+  bowl:   ["00000000","00000000","00000000","m000000m","mmxxxxmm","0mmmmmm0","00mmmm00","00000000"],
+  bucket: ["00000000","0mxxxxm0","0m0000m0","0mmmmmm0","0mmmmmm0","00mmmm00","00mmmm00","00000000"],
+  boat:   ["00000000","00000000","m000000m","mm0000mm","mmmmmmmm","0mmmmmm0","00000000","00000000"],
+  bed:    ["00000000","00000000","wwmmmmmm","wwmmmmmm","hhhhhhhh","h000000h","00000000","00000000"],
+  lump: ["00000000","000xx000","00xmmx00","0xmmmmx0","0xmmmmx0","00xmmx00","000xx000","00000000"],
   bar: ["00000000","00000000","000mmmm0","00mmmmx0","0mmmmxx0","0xxxxx00","00000000","00000000"],
   gem: ["00000000","000mm000","00mmmx00","0mmmmxx0","00mmxx00","000xx000","00000000","00000000"],
   dust: ["00000000","0m000m00","000x0000","00m00m00","0m0x0000","000m0x00","0x0000m0","00000000"],
@@ -572,8 +581,9 @@ function blockColour(id, meta) {
 }
 
 function iconCanvas(id, meta) {
-  const c = document.createElement("canvas"); c.width = c.height = 16;
+  const c = document.createElement("canvas"); c.width = c.height = id < 256 ? 16 : 20;   // items get a margin, like the game's
   const g = c.getContext("2d");
+  if (id >= 256) g.translate(2, 2);
   const px = (x, y, col) => { g.fillStyle = css(col); g.fillRect(x, y, 1, 1); };
   if (id < 256) {             // a little cube: top rhombus, left and right sides
     const base = blockColour(id, meta), ore = ORE[id];
@@ -614,7 +624,7 @@ function icon(id, meta) {
   const k = id + ":" + meta;
   if (!iconCache.has(k)) iconCache.set(k, iconCanvas(id, meta));
   const src = iconCache.get(k), c = document.createElement("canvas");
-  c.width = c.height = 16; c.getContext("2d").drawImage(src, 0, 0);
+  c.width = c.height = src.width; c.getContext("2d").drawImage(src, 0, 0);
   return c;
 }
 
@@ -869,45 +879,34 @@ function showCraft() {
   if (key === craftKey) return;
   craftKey = key;
   const box = $("recipes"); box.innerHTML = "";
-  if (!S.out) { box.innerHTML = '<p class="dim">Send it out to craft.</p>'; return; }
-  if (!shown.length) { box.innerHTML = '<p class="dim">Nothing it can make from its bag yet. Logs make planks, planks make sticks and a crafting table.</p>'; }
+  if (!S.out) { $("craftName").textContent = "Send it out to craft."; $("smeltHead").hidden = true; $("smelts").innerHTML = ""; return; }
+  $("craftName").textContent = shown.length ? "\u00a0" : "Nothing to make from its bag yet: logs make planks.";
+  // like the game's recipe book: just the things, the name when you point at one
+  const hasTable = S.tableNear || S.items.some(x => x.id === 58);
   for (const r of shown) {
-    const d = document.createElement("div"); d.className = "recipe" + (r.can ? "" : " no");
-    d.appendChild(icon(r.id, 0));
-    const t = document.createElement("span");
-    const needs = r.needs.map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : "")).join(", ");
-    t.innerHTML = `<span class="nm"></span><span class="needs"></span>`;
-    t.querySelector(".nm").textContent = `${r.name}${r.count > 1 ? " x" + r.count : ""}${r.can > 1 ? "  · " + r.can + " times" : ""}`;
-    t.querySelector(".needs").textContent = needs + (!r.table ? "" : S.tableNear ? " · at the crafting table nearby"
-      : S.items.some(x => x.id === 58) ? " · puts its crafting table down" : " · needs a crafting table (4 planks)");
-    d.appendChild(t);
-    const b = document.createElement("button"); b.textContent = "Craft"; b.className = "go"; b.disabled = !r.can;
-    b.onclick = () => order("craft", [r.key, "1"]);
-    b.oncontextmenu = e => { e.preventDefault(); order("craft", [r.key, String(r.can)]); };
-    b.title = "Click: once. Right-click: as many as it can (" + r.can + ")";
-    d.appendChild(b);
+    const ok = r.can > 0 && (!r.table || hasTable);
+    const d = slotDiv({ id: r.id, meta: 0, count: r.count, name: r.name }, ok ? () => order("craft", [r.key, "1"]) : null);
+    if (!ok) d.classList.add("no");
+    d.title = "";
+    d.onmouseenter = () => $("craftName").textContent = r.name[0].toUpperCase() + r.name.slice(1) + (r.count > 1 ? " ×" + r.count : "");
+    d.onmouseleave = () => $("craftName").textContent = "\u00a0";
+    d.oncontextmenu = e => { e.preventDefault(); if (ok) order("craft", [r.key, String(r.can)]); };   // as many as it can
     box.appendChild(d);
   }
   showSmelt();
 }
-// smelting: what in its bag a furnace turns into something else
+// smelting: what in its bag a furnace turns into something else (click: all it has fuel for)
 function showSmelt() {
   const list = S.out ? S.smelts || [] : [], box = $("smelts"); box.innerHTML = "";
   $("smeltHead").hidden = !list.length;
   const hasFurnace = S.furnaceNear || S.items.some(x => x.id === 61);
   for (const sm of list) {
-    const d = document.createElement("div"); d.className = "recipe" + (sm.can && hasFurnace ? "" : " no");
-    d.appendChild(icon(sm.outId, 0));
-    const t = document.createElement("span");
-    t.innerHTML = `<span class="nm"></span><span class="needs"></span>`;
-    t.querySelector(".nm").textContent = `${sm.outName} from ${sm.count} ${sm.name}`;
-    t.querySelector(".needs").textContent = !sm.can ? "needs fuel: coal, logs, planks or sticks"
-      : (sm.can < sm.count ? `fuel for ${sm.can} · ` : "") + (S.furnaceNear ? "at the furnace nearby" : hasFurnace ? "puts its furnace down" : "needs a furnace (8 cobblestone)");
-    d.appendChild(t);
-    const b = document.createElement("button"); b.textContent = "Smelt"; b.className = "go"; b.disabled = !sm.can || !hasFurnace;
-    b.title = "10 seconds an item, like any furnace";
-    b.onclick = () => order("smelt", [String(sm.id), String(sm.can)]);
-    d.appendChild(b);
+    const ok = sm.can > 0 && hasFurnace;
+    const d = slotDiv({ id: sm.outId, meta: 0, count: Math.min(sm.can, sm.count), name: sm.outName }, ok ? () => order("smelt", [String(sm.id), String(sm.can)]) : null);
+    if (!ok) d.classList.add("no");
+    d.title = "";
+    d.onmouseenter = () => $("craftName").textContent = sm.outName[0].toUpperCase() + sm.outName.slice(1) + (!sm.can ? " (needs fuel)" : !hasFurnace ? " (needs a furnace)" : "");
+    d.onmouseleave = () => $("craftName").textContent = "\u00a0";
     box.appendChild(d);
   }
 }
@@ -1491,6 +1490,11 @@ function skinSprite(skin, hat) {
   return skinSprites.get(key);
 }
 
+// the colour of the bot's hand: from its owner's skin (the end of the arm), or plain skin colour
+function handColour() {
+  const h = S && S.skin && S.skin[18];
+  return h ? [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)] : [198, 156, 123];
+}
 let frame = null, particles = [];
 function spawnParticles(br) {
   const c = blockColour(br.block, 0);
@@ -1675,7 +1679,7 @@ function draw(now) {
       const t = S.dig ? toScreen(S.dig.x + 0.5, S.dig.y + 0.5, S.dig.z + 0.5) : { x: me.s.x + 3 * s };
       const side = t.x >= me.s.x ? 1 : -1;
       const ax = side > 0 ? me.left + 3 * s : me.left - s;
-      plot(ax, me.top + 3 * s, lit([198, 156, 123], me.l), me.k, false, "me");                          // the arm
+      plot(ax, me.top + 3 * s, lit(handColour(), me.l), me.k, false, "me");                             // the hand (its skin's)
       plot(ax + side * s, me.top + (up ? 1 : 3) * s, lit([150, 150, 150], me.l), me.k, false, "me");    // the pick head
       plot(ax + side * s, me.top + 2 * s, lit([104, 78, 44], me.l), me.k, false, "me");
     }
@@ -2067,6 +2071,13 @@ function drawSide(dt) {
   }
   if (me) {
     const at = sprite(S.skin ? skinSprite(S.skin, true) : SPR.bot, me, S.anim === "walk", Math.abs(me[o.d] - (D + 0.5)) > 1.6 ? 0.35 : 1);
+    if (S.anim === "mine" || S.anim === "fight") {   // the hand (its skin's) and the tool, swinging towards what it works on
+      const up = Math.floor(animT * 8) % 2 === 0, tx = S.dig ? S.dig[o.h] * o.hs + 0.5 : me[o.h] * o.hs + 1;
+      const side = tx >= me[o.h] * o.hs ? 1 : -1, ax = at.x + (side > 0 ? 1.5 * px : -2.5 * px);
+      sg.fillStyle = css(handColour()); sg.fillRect(ax, at.top + 3 * px, px, px);
+      sg.fillStyle = "#969696"; sg.fillRect(ax + side * px, at.top + (up ? 1 : 3) * px, px, px);
+      sg.fillStyle = "#684e2c"; sg.fillRect(ax + side * px, at.top + 2 * px, px, px);
+    }
     tags.unshift([S.name, at.x, at.top - 4, true]);
   }
   // what the pointer is on, what's selected, what a build click would do

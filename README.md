@@ -70,7 +70,7 @@ Fights with mobs take turns. A hostile mob that would attack you starts a fight 
 On the bot page fights are truly turn-based: on its turn the bot waits (up to 30 s) for you to pick light, heavy or flee (50% to get away). When nobody has the page open it fights by itself (light attacks, fleeing when low). Click a mob on the map to attack it.
 
 ### Crafting and building
-`/bot craft <thing> [times]` (or the Craft panel): planks, sticks, crafting table, torches, tools, chests, furnaces, ladders, fences, stairs, doors... 2x2 recipes anywhere, the rest at a crafting table (it walks to one within 24 blocks, or puts its own down and picks it up again after). Recipes are checked against the server's own crafting code at start.
+`/bot craft <thing> [times]` (or the Craft panel: a grid like the game's recipe book, the name shows when you point at one; click crafts one, right-click as many as it can): planks, sticks, crafting table, torches, tools, chests, furnaces, ladders, fences, stairs, doors... 2x2 recipes anywhere, the rest at a crafting table (it walks to one within 24 blocks, or puts its own down and picks it up again after). Recipes are checked against the server's own crafting code at start.
 
 `/bot smelt <item id> [count]` (or Smelt in the Craft panel): it fills a free furnace nearby (or puts its own down, and takes it back after) with the items and enough fuel from its bag (coal, logs, planks or sticks), waits next to it and takes out what comes out: 10 seconds an item, like any furnace. Out of fuel, it takes the rest back.
 
