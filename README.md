@@ -78,6 +78,8 @@ Building: press **Build** on the map and click the side of a block to plan one t
 
 **Fill** plans the block you point at and every empty block under it, for filling holes. Right-clicking (or **Erase** on) a real block marks it to be taken away; the bot mines those first, top down. It only removes natural blocks and blocks it built itself (its own chests and furnaces only when they're empty), never other chests, signs, claimed blocks or anything next to water or lava. Outside build mode, clicking a block offers **Mine this block** (`/bot dig x y z`), with the same rules.
 
+Digging down: **▼ / ▲** next to Cut (or Page Down / Page Up, or Shift + mouse wheel) slice the map one layer at a time, like Dwarf Fortress or Timberborn: what's at the slice is seen from above, layers under it get darker the deeper they are, and unexplored rock shows as a faint checker of blocks you can click. **Shift + drag** in build mode marks a whole rectangle on one layer: to dig out (Erase or the right button) or to fill with what the bot holds. Unexplored rock can be marked too; the bot digs in blind, and the page and its log only name a block once it's out in the open. **Clear plan** clears at once, with an Undo button for 15 seconds.
+
 Underground the bot digs its way down to where it has to build, never through what it built, and climbs back out of a shaft by jumping and putting a block (dirt, cobblestone, netherrack or stone from its bag) under itself.
 
 Kill switch (players with the ban permission): `/bots off` calls every bot back and lets none out until `/bots on` (it stays off across restarts); `/bots stop <player>` calls one player's bot back; `/bots status` lists the bots that are out.

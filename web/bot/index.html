@@ -196,6 +196,7 @@
       <button id="rotL" title="Turn left">&lt;</button><button id="rotR" title="Turn right">&gt;</button>
       <button id="zoomOut" title="Zoom out">-</button><button id="zoomIn" title="Zoom in">+</button>
       <button id="cutBtn" title="Cut away what's above the bot">Cut: auto</button>
+      <button id="layerDown" title="Slice the map one layer lower (Page Down, or Shift + wheel)">&#9660;</button><button id="layerUp" title="Slice the map one layer higher (Page Up, or Shift + wheel)">&#9650;</button>
       <button id="detailBtn" title="Size of a block on the map">Detail: 8 px</button>
       <button id="followBtn" aria-pressed="true">Follow</button>
       <button id="buildBtn" aria-pressed="false" title="Draw what the bot should build">Build</button>
@@ -210,9 +211,10 @@
         <button id="toolFill" aria-pressed="false" title="Fill a hole: the block you point at and everything empty under it">Fill</button>
         <button id="toolErase" aria-pressed="false">Erase</button>
         <button id="planClear">Clear plan</button>
+        <button id="planUndo" hidden>Undo clear</button>
         <button id="buildGo" class="go">Build it</button>
       </div>
-      <p class="dim" id="buildInfo">Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined.</p>
+      <p class="dim" id="buildInfo">Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time.</p>
     </div>
     <div id="view">
       <div id="stars"></div>
@@ -391,7 +393,7 @@ let A = null, nextA = null;   // the area on screen, and a newer one being drawn
 let areaAt = 0, areaFor = null, lastBreakSeen = -1;
 let view = { k: 0, zoom: 2, cut: "auto", detail: 2, follow: true };
 try { Object.assign(view, JSON.parse(localStorage.getItem("retromc-bot-view") || "{}")); view.follow = true; } catch (e) {}
-const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut, detail: view.detail })); } catch (e) {} };
+const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut === "layer" ? "auto" : view.cut, detail: view.detail })); } catch (e) {} };
 
 async function pollState() {
   try {
@@ -684,8 +686,16 @@ $("buildBtn").onclick = () => {
   $("view").classList.toggle("building", buildMode);
   $("menu").hidden = true;
 };
-$("planClear").onclick = () => {
-  if (plan.size && confirm("Clear the whole plan?")) { plan = new Map(); urgentRaster = true; terrainDirty = true; savePlanSoon(); showBuild(); }
+let clearedPlan = null, undoTimer = null;
+$("planClear").onclick = () => {   // no question first: an Undo button for a while instead
+  if (!plan.size) return;
+  clearedPlan = plan; plan = new Map(); urgentRaster = true; terrainDirty = true; savePlanSoon(); showBuild();
+  $("planUndo").hidden = false;
+  clearTimeout(undoTimer); undoTimer = setTimeout(() => { $("planUndo").hidden = true; clearedPlan = null; }, 15000);
+};
+$("planUndo").onclick = () => {
+  if (clearedPlan) { plan = clearedPlan; clearedPlan = null; urgentRaster = true; terrainDirty = true; savePlanSoon(); showBuild(); }
+  $("planUndo").hidden = true;
 };
 $("buildGo").onclick = () => order("build");
 function showBuild() {
@@ -717,7 +727,7 @@ function showBuild() {
   const needs = (B.needs || []).map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : " ✓")).join(", ");
   $("buildInfo").textContent = plan.size
     ? `${plan.size} planned, ${B.left} still to do${B.remove ? ` (${B.remove} to take away)` : ""}${needs ? ": " + needs : ""}. Right-click (or Erase): unplan a block, or mark a real one to take away.`
-    : "Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Nothing is built until you press Build it.";
+    : "Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time. Nothing is built until you press Build it.";
   $("buildGo").disabled = !S.out || !B.left;
 }
 // where a click at (mx, my) would put a block (or which planned one it would take away)
@@ -731,8 +741,8 @@ function buildTarget(mx, my, erase) {
   if (erase) {
     if (isGhost || (plan.get(pkey(x, y, z)) || {}).id === 0) return { x, y, z, erase: true };   // unplan it
     const id = a.ids[idx];
-    if (CLEAR[id] && !SMALL.has(id) || id === 255 || id === 254 || id === 7) return null;
-    return { x, y, z, remove: true };   // a real block: mark it to take away
+    if (CLEAR[id] && !SMALL.has(id) || id === 254 || id === 7) return null;
+    return { x, y, z, remove: true };   // (unexplored rock too: it digs in blind, like a player)   // a real block: mark it to take away
   }
   const n = T.normals[T.info[q] >> 8 & 3];
   const t = { x: x + n[0], y: y + n[1], z: z + n[2] };
@@ -756,6 +766,43 @@ $("view").addEventListener("pointermove", e => {   // ($("view"): viewEl is set 
   hover = buildTarget(mx, my, buildTool === "erase" || (e.buttons & 2) !== 0);
 });
 $("view").addEventListener("pointerleave", () => { hover = null; });
+
+// Shift + drag while building marks a whole rectangle on one layer (like designating in Dwarf Fortress): to dig
+// out (Erase / right button) or to fill with what it holds. The rectangle stays at the layer where you started.
+function screenToCell(mx, my, y) {   // the column under (mx, my) at area height y (on the top of that layer's blocks)
+  const s = T.s, X = (mx - T.offX - 2 * s) / (2 * s), Y = (my - T.offY + 2 * s * y - s) / s;
+  const u = Math.round((X + Y) / 2), v = Math.round((Y - X) / 2);
+  if (u < 0 || v < 0 || u >= T.N || v >= T.N) return null;
+  const [x, z] = unturn(u, v, T.N);
+  return { x: x + T.area.x0, z: z + T.area.z0 };
+}
+function rectCells(start, mx, my, erase) {
+  const a = T.area, end = screenToCell(mx, my, start.y - a.y0 - (erase ? 0 : 1));
+  if (!end) return [];
+  const cells = [], hb = heldBlock(), y = start.y, ly = y - a.y0;
+  for (let x = Math.min(start.x, end.x); x <= Math.max(start.x, end.x); x++)
+    for (let z = Math.min(start.z, end.z); z <= Math.max(start.z, end.z); z++) {
+      const lx = x - a.x0, lz = z - a.z0;
+      if (lx < 0 || lz < 0 || lx >= a.sx || lz >= a.sz || cells.length >= 1024) continue;
+      const id = a.ids[(ly * a.sz + lz) * a.sx + lx], planned = plan.get(pkey(x, y, z));
+      if (erase) {
+        if (planned && planned.id) cells.push({ x, y, z, erase: true });
+        else if ((!CLEAR[id] || SMALL.has(id)) && id !== 254 && id !== 7) cells.push({ x, y, z, remove: true });
+      } else if (hb && (id === 0 || SMALL.has(id) || WATER.has(id))) cells.push({ x, y, z });
+    }
+  return cells;
+}
+function applyRect(cells) {
+  const hb = heldBlock();
+  if (plan.size + cells.length > 4096) { say("A plan can have at most 4096 blocks", true); return; }
+  for (const c of cells) {
+    if (c.erase) plan.delete(pkey(c.x, c.y, c.z));
+    else if (c.remove) plan.set(pkey(c.x, c.y, c.z), { x: c.x, y: c.y, z: c.z, id: 0 });
+    else if (hb) plan.set(pkey(c.x, c.y, c.z), { x: c.x, y: c.y, z: c.z, id: hb.id, m: hb.meta & 15 });
+  }
+  urgentRaster = true; terrainDirty = true;
+  savePlanSoon(); showBuild();
+}
 
 // a click on the map while building: a block against the side you clicked, or away with the one you clicked
 function buildClick(mx, my, erase) {
@@ -1049,6 +1096,7 @@ function cutLevel(a = A) {           // the highest y (area-relative) drawn
   if (!a || !S) return 1e9;
   const by = Math.floor(S.y + 0.01) - a.y0;
   if (view.cut === "off") return a.sy - 1;
+  if (view.cut === "layer") return Math.max(0, Math.min(a.sy - 1, view.layer - a.y0));   // a slice you picked
   if (view.cut === "on") return Math.min(a.sy - 1, by + 1);
   // auto: cut when something covers the bot within 8 blocks over its head
   const bx = Math.floor(S.x) - a.x0, bz = Math.floor(S.z) - a.z0;
@@ -1190,7 +1238,7 @@ function* rasterize(area, s, k, cut) {
   const W = 4 * s * N, H = 2 * s * N + 2 * s * SY, offX = 2 * s * (N - 1), offY = 2 * s * (SY - 1);
   const alb = new Uint8ClampedArray(W * H * 3), info = new Uint16Array(W * H), has = new Uint8Array(W * H);
   const key = new Int32Array(W * H).fill(-1), pick = new Int32Array(W * H).fill(-1);
-  const ids = area.ids, light = area.light, metas = area.meta;
+  const ids = area.ids, light = area.light, metas = area.meta, layered = view.cut === "layer";
   // the plan's blocks in this area: drawn see-through where nothing's built yet
   const ghosts = new Uint8Array(area.sx * area.sz * area.sy), ghostMeta = new Uint8Array(ghosts.length);
   for (const g of plan.values()) {
@@ -1270,6 +1318,7 @@ function* rasterize(area, s, k, cut) {
           cl >= 0 ? faceInfo(cl % area.sx, y, (cl / area.sx) | 0, 1, LIT) : infoOf(4, 0, 1, 0, LIT),
           cr >= 0 ? faceInfo(cr % area.sx, y, (cr / area.sx) | 0, 2, LIT) : infoOf(4, 0, 2, 0, LIT)];
         const texs = [faceTex(id, meta, 0, TN), faceTex(id, meta, 1, TN), faceTex(id, meta, 1, TN)];
+        const deep = layered && y < cut ? Math.max(0.5, 1 - (cut - y) * 0.1) : 0, fogCut = id === 255 && y === cut;
         const water = WATER.has(id), see = water || id === 20 || id === 79;
         const wetAbove = water && y + 1 <= cut && WATER.has(ids[idx + plane]);
         const leftWet = water && cl >= 0 && WATER.has(ids[y * plane + cl]), rightWet = water && cr >= 0 && WATER.has(ids[y * plane + cr]);
@@ -1281,6 +1330,11 @@ function* rasterize(area, s, k, cut) {
           }
           let t = texs[f][ty * TN + tx];
           if (t[3] === 0 || (id === 18 && t[3] < 0.5)) continue;
+          if (deep) t = [t[0] * deep, t[1] * deep, t[2] * deep, t[3]];   // below the slice: darker the deeper
+          else if (fogCut && f === 0) {   // unexplored rock cut open: a faint checker, so you can aim at one block
+            const k = (x + z) & 1 ? 1.12 : 0.92, rim = dy === 0 || dx === 0 || dx === 4 * s - 1 ? 0.8 : 1;
+            t = [t[0] * k * rim, t[1] * k * rim, t[2] * k * rim, t[3]];
+          }
           if (removing) t = (dx + dy) % 3 === 0 ? [255, 70, 50, 1] : [t[0] * 0.55 + 255 * 0.45, t[1] * 0.55 + 60 * 0.45, t[2] * 0.55 + 40 * 0.45, t[3]];   // marked to take away
           put((py + dy) * W + px + dx, t, infos[f], idx, water ? 0.72 : id !== 18 && t[3] < 1 ? t[3] : undefined);
         }
@@ -1650,13 +1704,28 @@ let lastTx = 0, lastTy = 0;
 
 // dragging moves the map (and stops following the bot); a click without a drag opens the block menu
 let drag = null;
+const mapXY = e => { const r = viewEl.getBoundingClientRect(); return [Math.floor((e.clientX - r.left - lastTx) / view.zoom), Math.floor((e.clientY - r.top - lastTy) / view.zoom)]; };
 viewEl.addEventListener("pointerdown", e => {
   if (e.target.closest("#menu")) return;
+  if (buildMode && e.shiftKey && T) {   // a rectangle on this layer
+    const erase = e.button === 2 || buildTool === "erase", [mx, my] = mapXY(e), start = buildTarget(mx, my, erase);
+    if (start) {
+      drag = { rect: true, start, erase, cells: [] };
+      viewEl.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
   drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, moved: false };
   viewEl.setPointerCapture(e.pointerId);
 });
 viewEl.addEventListener("pointermove", e => {
   if (!drag) return;
+  if (drag.rect) {
+    const [mx, my] = mapXY(e);
+    drag.cells = rectCells(drag.start, mx, my, drag.erase);
+    hover = { x: drag.start.x, y: drag.start.y, z: drag.start.z, cells: drag.cells, remove: drag.erase };
+    return;
+  }
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (Math.abs(dx) + Math.abs(dy) > 4) { drag.moved = true; viewEl.classList.add("dragging"); }
   if (drag.moved && cam && T) {
@@ -1671,6 +1740,7 @@ viewEl.addEventListener("pointermove", e => {
 viewEl.addEventListener("pointerup", e => {
   viewEl.classList.remove("dragging");
   const d = drag; drag = null;
+  if (d && d.rect) { const [mx, my] = mapXY(e); applyRect(rectCells(d.start, mx, my, d.erase)); hover = null; return; }
   if (!d || d.moved) { if (d && d.moved) { view.follow = false; $("followBtn").setAttribute("aria-pressed", "false"); } return; }
   clickMap(e);
 });
@@ -1680,16 +1750,31 @@ $("zoomOut").onclick = () => { view.zoom = Math.max(1, view.zoom - 1); saveView(
 $("rotL").onclick = () => { view.k = (view.k + 3) & 3; terrainDirty = true; saveView(); };
 $("rotR").onclick = () => { view.k = (view.k + 1) & 3; terrainDirty = true; saveView(); };
 const CUTS = ["auto", "on", "off"];
-const showCut = () => $("cutBtn").textContent = "Cut: " + view.cut;
+const showCut = () => $("cutBtn").textContent = view.cut === "layer" ? "Layer: y " + view.layer : "Cut: " + view.cut;
+// slicing the map a layer at a time (like Dwarf Fortress or Timberborn): what's at the slice is seen from above,
+// so you can click straight down into a hole or the rock under the bot
+function stepLayer(d) {
+  if (!A) return;
+  const now = view.cut === "layer" ? view.layer : A.y0 + Math.min(A.sy - 1, cutLevel(A));
+  view.layer = Math.max(A.y0, Math.min(A.y0 + A.sy - 1, now + d));
+  view.cut = "layer"; showCut(); terrainDirty = true; urgentRaster = true; saveView();
+}
+$("layerDown").onclick = () => stepLayer(-1);
+$("layerUp").onclick = () => stepLayer(1);
+document.addEventListener("keydown", e => {
+  if (e.target.closest("input, textarea, select")) return;
+  if (e.key === "PageDown") { e.preventDefault(); stepLayer(-1); }
+  else if (e.key === "PageUp") { e.preventDefault(); stepLayer(1); }
+});
 const showDetail = () => $("detailBtn").textContent = "Detail: " + 4 * (view.detail || 2) + " px";
 $("detailBtn").onclick = () => {   // keep the map about the same size on screen
   const old = view.detail || 2; view.detail = old % 3 + 1;
   view.zoom = Math.max(1, Math.round(view.zoom * old / view.detail));
   showDetail(); terrainDirty = true; saveView();
 };
-$("cutBtn").onclick = () => { view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };
+$("cutBtn").onclick = () => { view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };   // (from a layer: back to auto)
 viewEl.addEventListener("contextmenu", e => { if (buildMode) e.preventDefault(); });   // right-click erases
-viewEl.addEventListener("wheel", e => { e.preventDefault(); view.zoom = Math.max(1, Math.min(10, view.zoom + (e.deltaY < 0 ? 1 : -1))); saveView(); }, { passive: false });
+viewEl.addEventListener("wheel", e => { e.preventDefault(); if (e.shiftKey) { stepLayer(e.deltaY < 0 || e.deltaX < 0 ? 1 : -1); return; } view.zoom = Math.max(1, Math.min(10, view.zoom + (e.deltaY < 0 ? 1 : -1))); saveView(); }, { passive: false });
 
 const BLOCKNAMES = { 1: "stone", 2: "grass", 3: "dirt", 4: "cobblestone", 12: "sand", 13: "gravel", 14: "gold ore", 15: "iron ore",
   16: "coal ore", 17: "log", 18: "leaves", 21: "lapis ore", 24: "sandstone", 54: "chest", 56: "diamond ore", 73: "redstone ore",
@@ -1733,7 +1818,7 @@ function clickMap(e) {
   add("Walk here", () => order("goto", [String(wx), String(CLEAR[id] ? wy : wy + 1), String(wz)]));
   const near = (S.nearby || []).find(n => n.id === id || (id === 74 && n.id === 73));
   if (near) add(`Mine ${near.name} x16`, () => order("mine", [near.name.replace(/ /g, "_"), "16"]), "go");
-  if ((!CLEAR[id] || SMALL.has(id)) && id !== 255 && id !== 254 && id !== 7) add("Mine this block", () => order("dig", [String(wx), String(wy), String(wz)]), "go");
+  if ((!CLEAR[id] || SMALL.has(id)) && id !== 254 && id !== 7) add("Mine this block", () => order("dig", [String(wx), String(wy), String(wz)]), "go");
   if (id === 54) add("Make this home", () => order("sethome", [String(wx), String(wy), String(wz)]), "go");
   add("Close", () => {});
   menu.hidden = false;

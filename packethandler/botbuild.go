@@ -191,7 +191,7 @@ func (b *Bot) Build(w *level.World) (string, error) {
 	}
 	b.setTask(BotTask{Kind: "build"})
 	b.placed = 0
-	b.event("Building (%d blocks to place)", len(left))
+	b.event("Building (%d blocks to do)", len(left))
 	return fmt.Sprintf("Building %d blocks", len(left)), nil
 }
 
@@ -490,6 +490,9 @@ func (b *Bot) removeAt(w *level.World, t BlockPos) bool {
 // Dig: the order to mine one particular block
 func (b *Bot) Dig(w *level.World, t BlockPos) (string, error) {
 	if why := b.mayRemove(w, t); why != "" {
+		if !exposed(w, t, b.pl.Dimension) { // (no hints about what's inside the rock)
+			return "", fmt.Errorf("it can't mine that one")
+		}
 		return "", fmt.Errorf("%s", why)
 	}
 	x, _, z, _ := b.where()
@@ -501,8 +504,7 @@ func (b *Bot) Dig(w *level.World, t BlockPos) (string, error) {
 	if resume.Kind == "mine" || resume.Kind == "build" {
 		b.resume = &resume
 	}
-	name := blockName(blockAt(w, t, b.pl.Dimension).TypeId)
-	b.event("Going to mine the %s at %d %d %d", name, t.X, t.Y, t.Z)
+	b.event("Going to mine the %s at %d %d %d", b.seenName(w, t), t.X, t.Y, t.Z)
 	return "Going to mine it", nil
 }
 
@@ -532,11 +534,14 @@ func (b *Bot) doDig(w *level.World) {
 		return
 	}
 	if why := b.mayRemove(w, t); why != "" {
+		if !exposed(w, t, b.pl.Dimension) {
+			why = "it can't mine that one"
+		}
 		b.event("Left the block at %d %d %d: %s", t.X, t.Y, t.Z, why)
 		finish()
 		return
 	}
-	name := blockName(blockAt(w, t, b.pl.Dimension).TypeId)
+	name := b.seenName(w, t)
 	b.status = "Mining the " + name
 	if !reachToDig(w, b.feet(), t, b.pl.Dimension) {
 		if b.walkTo(w, func(q BlockPos) bool { return reachToDig(w, q, t, b.pl.Dimension) }, t) == navFailed {
@@ -545,12 +550,22 @@ func (b *Bot) doDig(w *level.World) {
 		}
 		return
 	}
+	blk := blockAt(w, t, b.pl.Dimension).TypeId
 	if b.removeAt(w, t) {
-		b.event("Mined the %s at %d %d %d", name, t.X, t.Y, t.Z)
+		b.event("Mined the %s at %d %d %d", blockName(blk), t.X, t.Y, t.Z)
 		b.Task.Block, b.Task.Done = 1, 0
 		b.clearNav()
 	}
 }
+// seenName: what the block at t is, if it can be seen (touches air); inside the rock it's just "block", so
+// digging orders can't be used as an x-ray
+func (b *Bot) seenName(w *level.World, t BlockPos) string {
+	if !exposed(w, t, b.pl.Dimension) {
+		return "block"
+	}
+	return blockName(blockAt(w, t, b.pl.Dimension).TypeId)
+}
+
 
 func hasRemovals(left []PlanBlock) bool {
 	for _, p := range left {
