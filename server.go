@@ -158,6 +158,7 @@ func handleConnection(connection net.Conn, world *level.World, tracker *entities
 	handleKeepAlive(connection, done)
 	reader := bufio.NewReader(connection)
 	for {
+		connection.SetReadDeadline(time.Now().Add(60 * time.Second))
 		err := packethandler.HandlePacket(connection, reader, world, pl, tracker)
 		if err != nil {
 			//log.Println("Connection closed:", err.Error())

@@ -4,31 +4,27 @@ import (
 	"log"
 	"net"
 	"sync"
-	"time"
 )
 
-const writeDeadline = 15 * time.Second
-
-const sendQueueSize = 8192
+const maxBacklogBytes = 8 << 20
 
 const maxCoalescedWrite = 64 * 1024
 
-const socketSendBuffer = 64 * 1024
-
 type asyncConn struct {
 	net.Conn
-	sendCh    chan []byte
+	mu        sync.Mutex
+	queue     [][]byte
+	pending   int
+	bytes     int
+	wake      chan struct{}
 	closed    chan struct{}
 	closeOnce sync.Once
 }
 
 func NewAsyncConn(conn net.Conn) net.Conn {
-	if b, ok := conn.(interface{ SetWriteBuffer(int) error }); ok {
-		b.SetWriteBuffer(socketSendBuffer)
-	}
 	ac := &asyncConn{
 		Conn:   conn,
-		sendCh: make(chan []byte, sendQueueSize),
+		wake:   make(chan struct{}, 1),
 		closed: make(chan struct{}),
 	}
 	go ac.writeLoop()
@@ -38,47 +34,53 @@ func NewAsyncConn(conn net.Conn) net.Conn {
 func (ac *asyncConn) writeLoop() {
 	for {
 		select {
-		case data := <-ac.sendCh:
-			data = ac.coalesce(data)
-			ac.Conn.SetWriteDeadline(time.Now().Add(writeDeadline))
-			if _, err := ac.Conn.Write(data); err != nil {
+		case <-ac.wake:
+		case <-ac.closed:
+			return
+		}
+		ac.mu.Lock()
+		batch := ac.queue
+		ac.queue = nil
+		ac.mu.Unlock()
+		for len(batch) > 0 {
+			data, n := coalesce(batch)
+			batch = batch[n:]
+			_, err := ac.Conn.Write(data)
+			ac.mu.Lock()
+			ac.pending -= n
+			ac.bytes -= len(data)
+			ac.mu.Unlock()
+			if err != nil {
+				select {
+				case <-ac.closed:
+				default:
+					log.Println("Write to", ac.Conn.RemoteAddr(), "failed, closing:", err)
+				}
 				ac.Close()
 				return
-			}
-		case <-ac.closed:
-			for {
-				select {
-				case data := <-ac.sendCh:
-					ac.Conn.SetWriteDeadline(time.Now().Add(writeDeadline))
-					ac.Conn.Write(data)
-				default:
-					return
-				}
 			}
 		}
 	}
 }
 
-func (ac *asyncConn) coalesce(first []byte) []byte {
-	if len(ac.sendCh) == 0 || len(first) >= maxCoalescedWrite {
-		return first
+func coalesce(batch [][]byte) ([]byte, int) {
+	if len(batch) == 1 || len(batch[0]) >= maxCoalescedWrite {
+		return batch[0], 1
 	}
 	buf := make([]byte, 0, maxCoalescedWrite)
-	buf = append(buf, first...)
-	for len(buf) < maxCoalescedWrite {
-		select {
-		case next := <-ac.sendCh:
-			buf = append(buf, next...)
-		default:
-			return buf
-		}
+	i := 0
+	for i < len(batch) && len(buf)+len(batch[i]) <= maxCoalescedWrite {
+		buf = append(buf, batch[i]...)
+		i++
 	}
-	return buf
+	return buf, i
 }
 
 func Backlog(conn net.Conn) int {
 	if ac, ok := conn.(*asyncConn); ok {
-		return len(ac.sendCh)
+		ac.mu.Lock()
+		defer ac.mu.Unlock()
+		return ac.pending
 	}
 	return 0
 }
@@ -91,15 +93,26 @@ func (ac *asyncConn) Write(b []byte) (int, error) {
 
 func (ac *asyncConn) WriteOwned(b []byte) (int, error) {
 	select {
-	case ac.sendCh <- b:
-		return len(b), nil
 	case <-ac.closed:
 		return 0, net.ErrClosed
 	default:
-		log.Println("Client send queue full, dropping connection:", ac.Conn.RemoteAddr())
+	}
+	ac.mu.Lock()
+	if ac.bytes+len(b) > maxBacklogBytes {
+		ac.mu.Unlock()
+		log.Println("Client send backlog over 8 MiB, dropping connection:", ac.Conn.RemoteAddr())
 		ac.Close()
 		return 0, net.ErrClosed
 	}
+	ac.queue = append(ac.queue, b)
+	ac.pending++
+	ac.bytes += len(b)
+	ac.mu.Unlock()
+	select {
+	case ac.wake <- struct{}{}:
+	default:
+	}
+	return len(b), nil
 }
 
 func WriteOwned(conn net.Conn, b []byte) (int, error) {
