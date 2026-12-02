@@ -75,6 +75,38 @@ func isLiquid(w *level.World, p BlockPos, dim int32) bool {
 	return b.IsFluid()
 }
 
+// isWater: still or flowing water (lava never counts)
+func isWater(b constants.WBlock) bool { return b.TypeId == 8 || b.TypeId == 9 }
+
+// floatY: how high a swimming bot's feet are in its water block (its head stays out)
+const floatY = 0.3
+
+// floating: the bot can swim at p, at the top of the water with air over it (it doesn't dive)
+func floating(w *level.World, p BlockPos, dim int32) bool {
+	if p.Y < 1 || p.Y > 125 || !isWater(blockAt(w, p, dim)) {
+		return false
+	}
+	above := blockAt(w, p.add(0, 1, 0), dim)
+	return passableBlock(above) && !above.IsFluid()
+}
+
+// swimCells: what has to be free to go from c into the water at n (n itself is water): the air over n, and on a
+// drop the column it falls down. ok false: the move isn't one a swimmer makes (only across the surface, or in
+// from the shore, falling up to three blocks into it).
+func swimCells(c, n BlockPos, cFloat bool) (cells []BlockPos, ok bool) {
+	dy := n.Y - c.Y
+	if n.X == c.X && n.Z == c.Z || dy > 0 || cFloat && dy != 0 || dy < -3 {
+		return nil, false
+	}
+	if dy < 0 {
+		cells = append(cells, n.add(0, 1-dy, 0))
+	}
+	for y := n.Y - dy; y > n.Y; y-- {
+		cells = append(cells, BlockPos{n.X, y, n.Z})
+	}
+	return cells, true
+}
+
 func standable(w *level.World, p BlockPos, dim int32) bool {
 	return p.Y >= 1 && p.Y < 127 && passable(w, p, dim) && passable(w, p.add(0, 1, 0), dim) &&
 		solidGround(blockAt(w, p.add(0, -1, 0), dim))
@@ -197,6 +229,9 @@ func (h *nodeHeap) Pop() any          { old := *h; n := old[len(old)-1]; *h = ol
 
 var fourWays = [4][2]int32{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}
 
+// swimCost: a block of swimming counts as this much more than walking one, so it keeps to land where it can
+const swimCost = 2.0
+
 // pathOpts: what else the bot can do on its way
 type pathOpts struct {
 	keep   func(BlockPos) bool // blocks it must not dig through, like what it built (may be nil)
@@ -249,15 +284,30 @@ func findPath(w *level.World, start BlockPos, dim int32, goal func(BlockPos) boo
 		if closed[n] || n.Y < 1 || n.Y > 125 || !w.IsLoaded(n.X, n.Z, dim) {
 			return
 		}
-		cells, ground, digOK := moveCells(cur.p, n)
-		if ground == cur.p { // pillar up: the block goes where it stands now
-			if !o.pillar {
+		cFloat := floating(w, cur.p, dim)
+		cost := 1 + extra
+		var cells []BlockPos
+		var digOK bool
+		if isWater(blockAt(w, n, dim)) { // swimming: across the top of the water, never under it
+			var ok bool
+			if cells, ok = swimCells(cur.p, n, cFloat); !ok || !floating(w, n, dim) {
 				return
 			}
-		} else if !solidGround(blockAt(w, ground, dim)) {
-			return
+			cost += swimCost
+		} else {
+			if cFloat && (n.Y < cur.p.Y || n.Y > cur.p.Y+1 || n.X == cur.p.X && n.Z == cur.p.Z) {
+				return // out of the water: onto the shore, or a block up
+			}
+			var ground BlockPos
+			cells, ground, digOK = moveCells(cur.p, n)
+			if ground == cur.p { // pillar up: the block goes where it stands now
+				if !o.pillar {
+					return
+				}
+			} else if !solidGround(blockAt(w, ground, dim)) {
+				return
+			}
 		}
-		cost := 1 + extra
 		for _, c := range cells {
 			cc, ok := cellCost(c, digOK)
 			if !ok {
@@ -366,13 +416,23 @@ func (b *Bot) step(w *level.World) bool {
 		if abs32(n.X-c.X)+abs32(n.Z-c.Z) > 1 || n.Y-c.Y > 1 || c.Y-n.Y > 3 {
 			return false // knocked off the path
 		}
-		cells, ground, digOK := moveCells(c, n)
-		if ground == c {
-			if b.pillarBlock() == 0 {
+		var cells []BlockPos
+		var digOK bool
+		if isWater(blockAt(w, n, dim)) {
+			var ok bool
+			if cells, ok = swimCells(c, n, floating(w, c, dim)); !ok || !floating(w, n, dim) {
 				return false
 			}
-		} else if !solidGround(blockAt(w, ground, dim)) {
-			return false
+		} else {
+			var ground BlockPos
+			cells, ground, digOK = moveCells(c, n)
+			if ground == c {
+				if b.pillarBlock() == 0 {
+					return false
+				}
+			} else if !solidGround(blockAt(w, ground, dim)) {
+				return false
+			}
 		}
 		for _, cell := range cells {
 			if passable(w, cell, dim) {
@@ -395,6 +455,10 @@ func (b *Bot) step(w *level.World) bool {
 	}
 	c := b.stepFrom
 	tx, ty, tz := float64(n.X)+0.5, float64(n.Y), float64(n.Z)+0.5
+	swim := isWater(blockAt(w, n, dim))
+	if swim {
+		ty += floatY
+	}
 	x, y, z := pl.X, pl.Y, pl.Z
 	horizontalDone := math.Abs(tx-x) < 1e-6 && math.Abs(tz-z) < 1e-6
 	switch {
@@ -416,9 +480,21 @@ func (b *Bot) step(w *level.World) bool {
 		}
 		pl.Yaw = float32(math.Atan2(-dx, dz) * 180 / math.Pi)
 		pl.Pitch = 0
+		if n.Y == c.Y && y != ty { // in or out of the water on the level: its feet sink in or come up as it goes
+			if y < ty {
+				y = math.Min(ty, y+0.15)
+			} else {
+				y = math.Max(ty, y-0.15)
+			}
+		}
 	}
 	b.place(x, y, z)
 	b.anim = "walk"
+	if swim {
+		b.status = strings.Replace(b.status, "Walking", "Swimming", 1)
+	} else {
+		b.status = strings.Replace(b.status, "Swimming", "Walking", 1)
+	}
 	if math.Abs(tx-x) < 1e-6 && math.Abs(tz-z) < 1e-6 && math.Abs(ty-y) < 1e-6 {
 		b.closeDoorBehind(w)
 		if n == c.add(0, 1, 0) && passable(w, c, dim) { // at the top of the jump: the block under it

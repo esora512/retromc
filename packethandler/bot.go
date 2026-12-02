@@ -285,7 +285,7 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 		dim = 0
 	}
 	feet := BlockPos{int32(math.Floor(x)), int32(math.Floor(y + 0.01)), int32(math.Floor(z))}
-	if !standable(w, feet, dim) {
+	if !standable(w, feet, dim) && !floating(w, feet, dim) {
 		var ok bool
 		if feet, ok = groundAt(w, feet.X, feet.Z, feet.Y, dim); !ok {
 			return errors.New("couldn't find a place to stand")
@@ -304,7 +304,11 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 		pl.HotbarSlot = int16(b.Held)
 	}
 	b.pl = pl
-	b.place(float64(feet.X)+0.5, float64(feet.Y), float64(feet.Z)+0.5)
+	fy := float64(feet.Y)
+	if floating(w, feet, dim) {
+		fy += floatY
+	}
+	b.place(float64(feet.X)+0.5, fy, float64(feet.Z)+0.5)
 	w.AddPlayer(pl)
 	b.Spawned = true
 	b.spawnIP = ip
@@ -662,7 +666,7 @@ func (b *Bot) gravity(w *level.World) bool {
 		return false
 	}
 	f := b.feet()
-	if math.Abs(pl.Y-float64(f.Y)) < 0.01 && !passable(w, f.add(0, -1, 0), pl.Dimension) {
+	if under := blockAt(w, f.add(0, -1, 0), pl.Dimension); math.Abs(pl.Y-float64(f.Y)) < 0.01 && !passableBlock(under) && !isWater(under) {
 		if b.fall > 0 { // landed
 			if b.fall > 3.5 {
 				b.hurtBy, b.hurtTick = fmt.Sprintf("fell %d blocks", int(math.Round(b.fall))), Bots.tick
@@ -673,12 +677,18 @@ func (b *Bot) gravity(w *level.World) bool {
 		}
 		return false
 	}
-	if isLiquid(w, f, pl.Dimension) { // no swimming: water and lava just hold it where it is
+	if isLiquid(w, f, pl.Dimension) { // it floats in water (it doesn't dive) and lava just holds it where it is
+		if b.fall > 0 { // water breaks a fall
+			b.fall = 0
+			b.path = nil
+		}
 		return false
 	}
 	step := math.Min(0.4, 0.1+b.fall*0.15)
 	ny := pl.Y - step
-	if c := int32(math.Floor(ny)); !passable(w, BlockPos{f.X, c, f.Z}, pl.Dimension) {
+	if c := int32(math.Floor(ny)); isWater(blockAt(w, BlockPos{f.X, c, f.Z}, pl.Dimension)) {
+		ny = float64(c) + floatY // splashes in and floats at the top
+	} else if !passable(w, BlockPos{f.X, c, f.Z}, pl.Dimension) {
 		ny = float64(c + 1) // lands on top of that block
 	}
 	drop := pl.Y - ny
