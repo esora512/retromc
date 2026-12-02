@@ -1282,7 +1282,7 @@ func (b *Bot) doDeposit(w *level.World) {
 		}
 		return
 	}
-	chest := w.GetChest(home.X, home.Y, home.Z, b.HomeDim)
+	chest := b.homeChest(w) // (the other half, if the one it was set on is gone)
 	if chest == nil {
 		b.event("The home chest is gone")
 		b.Home = nil
@@ -1320,7 +1320,7 @@ func (b *Bot) doDeposit(w *level.World) {
 		}
 		sort.Strings(parts)
 		b.event("Put away %s", strings.Join(parts, ", "))
-		w.MarkContainerChanged(home.X, home.Z, b.HomeDim)
+		w.MarkChestChanged(chest, b.HomeDim)
 		broadcastChestContents(w, nil, chest)
 	}
 	resume := b.resume
@@ -1342,7 +1342,19 @@ func (b *Bot) homeChest(w *level.World) *inventory.Chest {
 	if b.pl == nil || b.Home == nil || b.HomeDim != b.pl.Dimension {
 		return nil
 	}
-	return w.GetChest(b.Home.X, b.Home.Y, b.Home.Z, b.HomeDim)
+	if c := w.GetChest(b.Home.X, b.Home.Y, b.Home.Z, b.HomeDim); c != nil {
+		return c
+	}
+	// the half it was set on was broken: the other half of a double chest is still home
+	for _, d := range [][2]int32{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+		p := b.Home.add(d[0], 0, d[1])
+		if c := w.GetChest(p.X, p.Y, p.Z, b.HomeDim); c != nil && blockAt(w, p, b.HomeDim).TypeId == 54 {
+			b.Home = &p
+			b.event("Its home chest lost a half: home is the other half now")
+			return c
+		}
+	}
+	return nil
 }
 
 // bestToolSlot: the chest slot with the fastest tool that gets drops out of the block; -1 if there's none
@@ -1375,7 +1387,7 @@ func (b *Bot) take(w *level.World, c *inventory.Chest, slot int) (string, int) {
 	} else {
 		c.Items[slot] = it
 	}
-	w.MarkContainerChanged(b.Home.X, b.Home.Z, b.HomeDim)
+	w.MarkChestChanged(c, b.HomeDim)
 	broadcastChestContents(w, nil, c)
 	b.pl.MovementState.ArmSwing = true
 	to := -1

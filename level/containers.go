@@ -354,3 +354,11 @@ func (w *World) SignsInChunk(cx, cz, dim int32) map[BlockKey][4]string {
 	}
 	return signs
 }
+
+// MarkChestChanged is MarkContainerChanged for a chest: both halves of a double chest, which can be in two chunks
+func (w *World) MarkChestChanged(c *inventory.Chest, dim int32) {
+	w.MarkContainerChanged(c.Position.X, c.Position.Z, dim)
+	if c.Size == DOUBLE_CHEST_SIZE {
+		w.MarkContainerChanged(c.SecondPosition.X, c.SecondPosition.Z, dim)
+	}
+}
