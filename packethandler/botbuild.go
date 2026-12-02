@@ -636,6 +636,154 @@ func (b *Bot) doPlace(w *level.World) {
 	}
 }
 
+// ---------------------------------------------------------------- doors and beds by hand
+
+// UseDoor: the order to open or close the wooden door at t
+func (b *Bot) UseDoor(w *level.World, t BlockPos) (string, error) {
+	if blockAt(w, t, b.pl.Dimension).TypeId != 64 {
+		return "", fmt.Errorf("that's not a wooden door (iron doors need redstone)")
+	}
+	resume := b.Task
+	b.setTask(BotTask{Kind: "door", Goal: t})
+	if resume.Kind == "mine" || resume.Kind == "build" {
+		b.resume = &resume
+	}
+	return "Going to the door", nil
+}
+
+func (b *Bot) doDoor(w *level.World) {
+	t, dim := b.Task.Goal, b.pl.Dimension
+	finish := func() {
+		resume := b.resume
+		b.setTask(BotTask{})
+		if resume != nil {
+			b.setTask(*resume)
+		}
+	}
+	if blockAt(w, t, dim).TypeId != 64 {
+		finish()
+		return
+	}
+	near := func(q BlockPos) bool { return canReachToPlace(q, t) && !(q.X == t.X && q.Z == t.Z) }
+	if !near(b.feet()) {
+		b.status = "Going to the door"
+		if b.walkTo(w, near, t) == navFailed {
+			b.event("Couldn't get to the door")
+			finish()
+		}
+		return
+	}
+	b.lookAt(float64(t.X)+0.5, float64(t.Y)+0.5, float64(t.Z)+0.5)
+	b.pl.MovementState.ArmSwing = true
+	interactWithDoor(b.pl, w, t.X, t.Y, t.Z, dim)
+	if doorOpen(w, t, dim) {
+		b.event("Opened the door")
+	} else {
+		b.event("Closed the door")
+	}
+	b.wait = 5
+	finish()
+}
+
+// Sleep: the order to go to bed at night: the bed at t, or the nearest one within 32 blocks
+func (b *Bot) Sleep(w *level.World, t *BlockPos) (string, error) {
+	dim := b.pl.Dimension
+	if !w.IsNight() {
+		return "", fmt.Errorf("it can only sleep at night")
+	}
+	if dim != 0 {
+		return "", fmt.Errorf("beds only work in the overworld")
+	}
+	if combat.byPlayer[b.pl.GetEntityId()] != nil {
+		return "", fmt.Errorf("not in the middle of a fight")
+	}
+	var bed BlockPos
+	if t != nil {
+		if blockAt(w, *t, dim).TypeId != 26 {
+			return "", fmt.Errorf("that's not a bed")
+		}
+		bed = *t
+	} else {
+		p, ok := b.nearBlock(w, 32, nil, 26)
+		if !ok {
+			return "", fmt.Errorf("there's no bed nearby (craft one: 3 wool and 3 planks)")
+		}
+		bed = p
+	}
+	resume := b.Task
+	b.setTask(BotTask{Kind: "sleep", Goal: bed})
+	if resume.Kind == "mine" || resume.Kind == "build" || resume.Kind == "area" {
+		b.resume = &resume
+	}
+	b.event("Going to bed")
+	return "Going to bed", nil
+}
+
+// doSleep walks to the bed and lies down; in the morning (or if something attacks it) it gets up again
+func (b *Bot) doSleep(w *level.World) {
+	t, dim, pl := b.Task.Goal, b.pl.Dimension, b.pl
+	if b.asleep {
+		inFight := combat.byPlayer[pl.GetEntityId()] != nil
+		if w.IsNight() && blockAt(w, t, dim).TypeId == 26 && !inFight {
+			b.status, b.anim = "Sleeping", "sleep"
+			return
+		}
+		b.wakeUp(w)
+		if inFight {
+			b.event("Woken up by a fight")
+		} else {
+			b.event("Good morning")
+		}
+		resume := b.resume
+		b.setTask(BotTask{})
+		if resume != nil {
+			b.setTask(*resume)
+		}
+		return
+	}
+	if !w.IsNight() || blockAt(w, t, dim).TypeId != 26 {
+		b.setTask(BotTask{})
+		return
+	}
+	near := func(q BlockPos) bool { return canReachToPlace(q, t) }
+	if !near(b.feet()) {
+		b.status = "Going to bed"
+		if b.walkTo(w, near, t) == navFailed {
+			b.event("Couldn't get to the bed")
+			b.setTask(BotTask{})
+		}
+		return
+	}
+	blk := blockAt(w, t, dim)
+	if !interactWithBed(&blk, w, pl, packets.PlaceBlockPacket{X: t.X, Y: byte(t.Y), Z: t.Z, Face: 1}) {
+		b.event("Couldn't lie down")
+		b.setTask(BotTask{})
+		return
+	}
+	b.asleep, b.awakeAt = true, b.feet()
+	b.place(float64(pl.BedX)+0.5, float64(pl.BedY)+0.5625, float64(pl.BedZ)+0.5) // (lying on it)
+	bed := BlockPos{pl.BedX, int32(pl.BedY), pl.BedZ}
+	b.BedSpawn = &bed
+	b.event("Went to bed: it'll come back here when it dies")
+}
+
+// wakeUp: out of bed, back where it stood
+func (b *Bot) wakeUp(w *level.World) {
+	if !b.asleep {
+		return
+	}
+	b.asleep = false
+	w.RemoveSleeper(b.pl)
+	b.pl.MovementState.GotUp = true
+	f := b.awakeAt
+	if !standable(w, f, b.pl.Dimension) {
+		if g, ok := groundAt(w, f.X, f.Z, f.Y, b.pl.Dimension); ok {
+			f = g
+		}
+	}
+	b.place(float64(f.X)+0.5, float64(f.Y), float64(f.Z)+0.5)
+}
+
 // ---------------------------------------------------------------- mining an area
 
 const botAreaMax = 4096 // blocks in one area

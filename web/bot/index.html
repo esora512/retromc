@@ -292,6 +292,7 @@
         <button id="homeBtn">Unload at home</button>
         <button id="respawnBtn" class="stop" title="Stuck? It dies where it is (dropping what it carries there) and comes back at the world spawn">Respawn at spawn</button>
         <button id="collectBtn" title="Pick up what lies within 48 blocks, and go back for its things where it last died (they vanish after 5 minutes)">Collect items</button>
+        <button id="sleepBtn" hidden title="Go to the nearest bed (within 32 blocks) and sleep till morning">Sleep</button>
         <button id="forgetDeathBtn" hidden title="Take the red X where it died off the map">Clear death mark</button>
       </div>
       <p class="dim">Click a block for what it can do there (walk, mine, make a chest home). Right-click (or hold a finger on it) puts down the block it holds, where the yellow outline shows. Two fingers zoom and move the map.</p>
@@ -495,6 +496,9 @@ $("comeBtn").onclick = () => order("come");
 $("homeBtn").onclick = () => order("deposit");
 $("collectBtn").onclick = () => order("collect");
 $("forgetDeathBtn").onclick = () => order("forgetdeath");
+$("sleepBtn").onclick = () => order("sleep");
+// night, when a bed can be slept in (the game's hours)
+const isNight = () => { const t = worldTime() % 24000; return t >= 12541 && t < 23458; };
 $("respawnBtn").onclick = () => {
   if (confirm("Respawn at spawn?\n\nIt dies where it is and drops everything it carries there (the red X). " +
               "It comes back at the world spawn. Collect items sends it back for its things, but they vanish after 5 minutes.")) order("kill");
@@ -521,6 +525,7 @@ function showState() {
   if (S.botsOff && !S.out) { st.textContent = "An admin switched bots off for now"; st.className = "bad"; }
   for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount", "collectBtn", "respawnBtn"]) $(id).disabled = !S.out;
   $("forgetDeathBtn").hidden = !S.death;
+  $("sleepBtn").hidden = !S.out || !isNight() || S.dim !== 0 || (S.task && S.task.kind === "sleep");
   if (!(S.nearby || []).length) { $("mineBtn").disabled = true; $("mineSel").disabled = true; }
   $("comeBtn").disabled = !S.out || !S.ownerOnline;
   $("comeBtn").title = S.ownerOnline ? "" : "You need to be in the game";
@@ -2084,6 +2089,11 @@ function blockMenu(e, wx, wy, wz, id, gap, placeT) {
   if (hb && placeT) add(`Place ${hb.name}`, () => order("place", [String(placeT.x), String(placeT.y), String(placeT.z)]), "go");
   add("Walk here", () => order("goto", [String(wx), String(CLEAR[id] ? wy : wy + 1), String(wz)]));
   if (id === 54) add("Make this home", () => order("sethome", [String(wx), String(wy), String(wz)]), "go");
+  if (id === 64) add("Open / close door", () => order("door", [String(wx), String(wy), String(wz)]), "go");
+  if (id === 26) {
+    if (isNight()) add("Sleep here", () => order("sleep", [String(wx), String(wy), String(wz)]), "go");
+    else { const b = document.createElement("button"); b.textContent = "Sleep (only at night)"; b.disabled = true; menu.appendChild(b); }
+  }
   add("Close", () => {});
   menu.hidden = false;
   // beside the block, not over it (it stays outlined while the menu is open): right of it, or left if there's no room

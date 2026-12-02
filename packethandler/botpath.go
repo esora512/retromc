@@ -228,6 +228,9 @@ func findPath(w *level.World, start BlockPos, dim int32, goal func(BlockPos) boo
 		if passableBlock(b) {
 			return 0, true
 		}
+		if b.TypeId == 64 { // a wooden door: it opens it on the way
+			return 1, true
+		}
 		if !allowDig || !digOK {
 			return 0, false
 		}
@@ -375,6 +378,10 @@ func (b *Bot) step(w *level.World) bool {
 			if passable(w, cell, dim) {
 				continue
 			}
+			if blockAt(w, cell, dim).TypeId == 64 { // a wooden door: open it (and shut it again behind itself)
+				b.openDoor(w, cell)
+				continue
+			}
 			if !digOK || !diggable(w, cell, dim) || b.keep(cell) {
 				return false
 			}
@@ -413,6 +420,7 @@ func (b *Bot) step(w *level.World) bool {
 	b.place(x, y, z)
 	b.anim = "walk"
 	if math.Abs(tx-x) < 1e-6 && math.Abs(tz-z) < 1e-6 && math.Abs(ty-y) < 1e-6 {
+		b.closeDoorBehind(w)
 		if n == c.add(0, 1, 0) && passable(w, c, dim) { // at the top of the jump: the block under it
 			if id := b.pillarBlock(); id == 0 || !b.placeBlock(w, c, id, 0) {
 				b.stepping = false // nothing to stand on: it drops back
@@ -561,4 +569,43 @@ func MineableNames() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ---------------------------------------------------------------- doors
+
+// doorOpen: the door block at p stands open
+func doorOpen(w *level.World, p BlockPos, dim int32) bool {
+	m := blockAt(w, p, dim).Metadata
+	return int(m) < len(doorStates) && doorStates[m].open
+}
+
+// openDoor opens the wooden door at p (both halves, the normal way, with its sound) and remembers to close it
+func (b *Bot) openDoor(w *level.World, p BlockPos) {
+	dim := b.pl.Dimension
+	if doorOpen(w, p, dim) {
+		return
+	}
+	if int(blockAt(w, p, dim).Metadata) < len(doorStates) && doorStates[blockAt(w, p, dim).Metadata].top {
+		p = p.add(0, -1, 0) // (the lower half is the door)
+	}
+	b.lookAt(float64(p.X)+0.5, float64(p.Y)+1, float64(p.Z)+0.5)
+	b.pl.MovementState.ArmSwing = true
+	interactWithDoor(b.pl, w, p.X, p.Y, p.Z, dim)
+	b.doorOpened = &p
+}
+
+// closeDoorBehind: once it's through a door it opened, it shuts it again (so nothing follows it in)
+func (b *Bot) closeDoorBehind(w *level.World) {
+	d := b.doorOpened
+	if d == nil {
+		return
+	}
+	f := b.feet()
+	if f.X == d.X && f.Z == d.Z && abs32(f.Y-d.Y) <= 1 {
+		return // still in the doorway
+	}
+	b.doorOpened = nil
+	if blockAt(w, *d, b.pl.Dimension).TypeId == 64 && doorOpen(w, *d, b.pl.Dimension) && abs32(f.X-d.X)+abs32(f.Z-d.Z) <= 3 {
+		interactWithDoor(b.pl, w, d.X, d.Y, d.Z, b.pl.Dimension)
+	}
 }

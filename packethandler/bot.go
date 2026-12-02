@@ -110,8 +110,9 @@ type Bot struct {
 	// HomeTrusted: the owner set the home chest standing next to it (or it's in their claim), so the bot may also take
 	// things out of it. A home picked from the web page on someone else's chest is for unloading only.
 	HomeTrusted bool        `json:"homeTrusted,omitempty"`
-	Plan        []PlanBlock `json:"plan,omitempty"`  // what the owner drew to build (Id 0: remove that block)
-	Built       []BlockPos  `json:"built,omitempty"` // blocks it placed itself (it may take those away again)
+	BedSpawn    *BlockPos   `json:"bedSpawn,omitempty"` // the bed it last slept in: it comes back there
+	Plan        []PlanBlock `json:"plan,omitempty"`     // what the owner drew to build (Id 0: remove that block)
+	Built       []BlockPos  `json:"built,omitempty"`    // blocks it placed itself (it may take those away again)
 	PlanDim     int32       `json:"planDim,omitempty"`
 	Held        int         `json:"held,omitempty"` // the hotbar slot (36-44) in its hand
 
@@ -136,6 +137,9 @@ type Bot struct {
 	stepFrom               BlockPos
 	ownStation             *BlockPos  // a crafting table or furnace it put down for the job at hand (it takes it back after)
 	mineArea               []BlockPos // an area to mine, in the order it goes through it
+	doorOpened             *BlockPos  // a door it opened on its way, to shut behind itself
+	asleep                 bool
+	awakeAt                BlockPos // where it stood before it lay down
 	areaLo, areaHi         BlockPos
 	stationsAt             int64 // when it last looked for a crafting table and furnace nearby (for the page)
 	tableNear, furnaceNear bool
@@ -266,6 +270,9 @@ func (m *BotManager) Spawn(w *level.World, b *Bot, ip string) error {
 	}
 	x, y, z, dim := float64(player.SpawnX)+0.5, float64(player.SpawnY), float64(player.SpawnZ)+0.5, int32(0)
 	switch owner, ok := w.GetPlayerByUsername(b.Owner); {
+	case b.toSpawn && b.bedSpot(w) != nil: // next to its bed
+		p := b.bedSpot(w)
+		x, y, z, dim = float64(p.X)+0.5, float64(p.Y), float64(p.Z)+0.5, 0
 	case b.toSpawn: // brought back at the world spawn (the owner's "respawn")
 	case ok && owner.LoggedIn && !owner.IsBot && owner.HP > 0:
 		x, y, z, dim = owner.X, owner.Y, owner.Z, owner.Dimension
@@ -394,6 +401,7 @@ func (m *BotManager) Despawn(w *level.World, b *Bot) {
 	if pl == nil {
 		return
 	}
+	b.wakeUp(w) // (out of bed first: it mustn't stay counted as sleeping)
 	b.Items = append([]inventory.Item(nil), pl.Inventory.Items...)
 	b.Pos = &BotMark{X: pl.X, Y: pl.Y, Z: pl.Z, Dim: pl.Dimension}
 	b.Held = int(pl.HotbarSlot)
@@ -415,7 +423,28 @@ func (b *Bot) clearNav() {
 	b.failed = map[BlockPos]int{}
 }
 
+// bedSpot: where it gets up next to the bed it last slept in, like a player does (nil: the bed is gone, or boxed in)
+func (b *Bot) bedSpot(w *level.World) *BlockPos {
+	bed := b.BedSpawn
+	if bed == nil || w.GetBlock(bed.X, byte(bed.Y), bed.Z, 0).TypeId != 26 {
+		return nil
+	}
+	for _, dy := range []int32{0, 1, -1} {
+		for dx := int32(-1); dx <= 1; dx++ {
+			for dz := int32(-1); dz <= 1; dz++ {
+				if p := bed.add(dx, dy, dz); (dx != 0 || dz != 0) && standable(w, p, 0) {
+					return &p
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (b *Bot) setTask(t BotTask) {
+	if b.asleep && t.Kind != "sleep" && combat.world != nil {
+		b.wakeUp(combat.world) // a new order gets it out of bed
+	}
 	b.Task = t
 	b.resume = nil
 	b.clearNav()
@@ -483,6 +512,10 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 	if pl.HP <= 0 {
 		if b.deadFor == 0 {
 			b.Death = &BotMark{X: pl.X, Y: pl.Y, Z: pl.Z, Dim: pl.Dimension, Time: time.Now().Unix()}
+			if b.asleep { // (killed in its sleep)
+				b.asleep = false
+				w.RemoveSleeper(pl)
+			}
 			b.Stats.Deaths++
 			why := b.hurtBy
 			if why == "" {
@@ -503,7 +536,11 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 				if err != nil {
 					b.event("Couldn't come back: %v", err)
 				} else {
-					b.event("Back at the world spawn. Collect items brings it back for its things (they vanish after 5 minutes)")
+					where := "the world spawn"
+					if b.BedSpawn != nil && b.bedSpot(w) != nil {
+						where = "its bed"
+					}
+					b.event("Back at %s. Collect items brings it back for its things (they vanish after 5 minutes)", where)
 				}
 			}
 		}
@@ -607,6 +644,10 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		b.doHunt(w)
 	case "area":
 		b.doArea(w)
+	case "door":
+		b.doDoor(w)
+	case "sleep":
+		b.doSleep(w)
 	case "build":
 		b.doBuild(w)
 	case "smelt":
@@ -617,7 +658,7 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 // gravity: a bot that has nothing under it falls; true while it does
 func (b *Bot) gravity(w *level.World) bool {
 	pl := b.pl
-	if b.stepping {
+	if b.stepping || b.asleep {
 		return false
 	}
 	f := b.feet()

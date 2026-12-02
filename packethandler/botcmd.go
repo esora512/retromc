@@ -226,6 +226,33 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 			c[i] = int32(n)
 		}
 		return b.MineArea(w, BlockPos{c[0], c[1], c[2]}, BlockPos{c[3], c[4], c[5]})
+	case "sleep":
+		if len(args) >= 3 {
+			var c [3]int
+			for i := range c {
+				n, err := strconv.Atoi(args[i])
+				if err != nil {
+					return "", fmt.Errorf("sleep [x y z]")
+				}
+				c[i] = n
+			}
+			p := BlockPos{int32(c[0]), int32(c[1]), int32(c[2])}
+			return b.Sleep(w, &p)
+		}
+		return b.Sleep(w, nil)
+	case "door":
+		if len(args) < 3 {
+			return "", fmt.Errorf("door x y z")
+		}
+		var c [3]int
+		for i := range c {
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				return "", fmt.Errorf("door x y z")
+			}
+			c[i] = n
+		}
+		return b.UseDoor(w, BlockPos{int32(c[0]), int32(c[1]), int32(c[2])})
 	case "dig", "place":
 		if len(args) < 3 {
 			return "", fmt.Errorf("%s x y z", cmd)

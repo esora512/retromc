@@ -102,3 +102,8 @@ Food heals right away, as in Beta 1.7.3 (bread 2½ hearts, cooked porkchop 4, st
 The page works on phones too: tap a block for its menu, **hold a finger** on it for what a right-click does (put down the block it holds; erase while building), drag with one finger to move the map and **pinch** to zoom (two fingers also move it while selecting an area). While building, **Rectangle** stands in for Shift + drag. In the Craft panel the first tap says what it is, a second tap crafts it, and holding crafts as many as it can.
 
 The red X where the bot died goes away once it's been back there (or after 6 minutes, when its things have vanished anyway); **Clear death mark** in Orders (`/bot forgetdeath`) takes it off right away.
+
+### Doors and beds
+The bot goes through wooden doors: it opens a closed one on its way and shuts it again behind itself (iron doors need redstone, so it goes around those). Click a door on the map for **Open / close door** (`/bot door x y z`).
+
+At night **Sleep** in Orders sends it to the nearest bed within 32 blocks (or click a bed: **Sleep here**; `/bot sleep [x y z]`). It lies down, gets up in the morning (or when something attacks it, or when you give it another order) and goes back to what it was doing. Like a player's, its bed is where it comes back when it dies or respawns, as long as the bed is still there. On this server one sleeper is enough to skip the night, so a sleeping bot skips it for everyone.
