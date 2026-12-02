@@ -1,0 +1,4 @@
+items.png: item textures from ProgrammerArt by deathcap, CC BY 4.0
+  https://github.com/deathcap/ProgrammerArt
+  https://creativecommons.org/licenses/by/4.0/
+  (picked out of the pack and put together in one image; not otherwise changed)

@@ -580,7 +580,19 @@ function blockColour(id, meta) {
   return COL[id] || OTHER;
 }
 
+// Item pictures: ProgrammerArt by deathcap (CC BY 4.0, see CREDITS.txt), in one image; where in it each item is.
+// Until it has loaded (or for anything it lacks) items are drawn from the little shapes below.
+const ATLAS = {"256":0,"257":1,"258":2,"259":3,"260":4,"261":5,"262":6,"263":7,"264":8,"265":9,"266":10,"267":11,"268":12,"269":13,"270":14,"271":15,"272":16,"273":17,"274":18,"275":19,"276":20,"277":21,"278":22,"279":23,"280":24,"281":25,"282":26,"283":27,"284":28,"285":29,"286":30,"287":31,"288":32,"289":33,"290":34,"291":35,"292":36,"293":37,"294":38,"295":39,"296":40,"297":41,"302":42,"303":43,"304":44,"305":45,"306":46,"307":47,"308":48,"309":49,"310":50,"311":51,"312":52,"313":53,"314":54,"315":55,"316":56,"317":57,"318":58,"319":59,"320":60,"321":61,"322":62,"323":63,"324":64,"325":65,"326":66,"327":67,"328":68,"329":69,"330":70,"331":71,"332":72,"333":73,"334":74,"335":75,"336":76,"337":77,"338":78,"339":79,"340":80,"341":81,"342":82,"343":83,"344":84,"345":85,"346":86,"347":87,"348":88,"349":89,"350":90,"352":91,"353":92,"354":93,"355":94,"356":95,"357":96,"358":97,"359":98,"2256":99,"2257":100,"351:0":101,"351:1":102,"351:2":103,"351:3":104,"351:4":105,"351:5":106,"351:6":107,"351:7":108,"351:8":109,"351:9":110,"351:10":111,"351:11":112,"351:12":113,"351:13":114,"351:14":115,"351:15":116};
+const atlasImg = new Image();
+atlasImg.onload = () => { iconCache.clear(); bagKey = craftKey = hotbarKey = chestKey = ""; if (S) showState(); };
+atlasImg.src = "items.png";
 function iconCanvas(id, meta) {
+  const at = id >= 256 && atlasImg.complete && atlasImg.naturalWidth ? ATLAS[id === 351 ? "351:" + (meta & 15) : id] : undefined;
+  if (at !== undefined) {   // 16 x 16 in an 18 x 18 slot, like the game's
+    const c = document.createElement("canvas"); c.width = c.height = 18;
+    c.getContext("2d").drawImage(atlasImg, (at % 16) * 16, Math.floor(at / 16) * 16, 16, 16, 1, 1, 16, 16);
+    return c;
+  }
   const c = document.createElement("canvas"); c.width = c.height = id < 256 ? 16 : 20;   // items get a margin, like the game's
   const g = c.getContext("2d");
   if (id >= 256) g.translate(2, 2);

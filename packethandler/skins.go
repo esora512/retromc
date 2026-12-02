@@ -185,6 +185,22 @@ func SkinSprite(img image.Image) []string {
 		}
 		return hex(r*(1-hc)+hr*hc, g*(1-hc)+hg*hc, bl*(1-hc)+hb*hc)
 	}
+	// 64x64 skins have a second layer over arms, body and legs too (sleeves, jackets, hoodies: (ox, oy) further
+	// on); what it covers is what you see, the same as the hat
+	layer := func(x0, y0, x1, y1, ox, oy int) string {
+		if !tall {
+			return part(x0, y0, x1, y1)
+		}
+		r, g, bl, c := avg(x0, y0, x1, y1)
+		hr, hg, hb, hc := avg(x0+ox, y0+oy, x1+ox, y1+oy)
+		if c < 0.3 && hc < 0.3 {
+			return ""
+		}
+		if c == 0 {
+			return hex(hr, hg, hb)
+		}
+		return hex(r*(1-hc)+hr*hc, g*(1-hc)+hg*hc, bl*(1-hc)+hb*hc)
+	}
 	// the left arm and leg have their own place on 64x64 skins; on old ones they mirror the right ones
 	lArmX, lArmY, lLegX, lLegY := 44, 20, 4, 20
 	if tall {
@@ -199,14 +215,14 @@ func SkinSprite(img image.Image) []string {
 	}
 	for _, rows := range [][2]int{{0, 6}, {6, 12}} {
 		out = append(out,
-			part(44, 20+rows[0], 48, 20+rows[1]),
-			part(20, 20+rows[0], 28, 20+rows[1]),
-			part(lArmX, lArmY+rows[0], lArmX+4, lArmY+rows[1]))
+			layer(44, 20+rows[0], 48, 20+rows[1], 0, 16),
+			layer(20, 20+rows[0], 28, 20+rows[1], 0, 16),
+			layer(lArmX, lArmY+rows[0], lArmX+4, lArmY+rows[1], 16, 0))
 	}
 	out = append(out,
-		part(4, 20, 8, 26), part(4, 20, 8, 24), part(lLegX, lLegY, lLegX+4, lLegY+6),
-		part(4, 26, 8, 32), "", part(lLegX, lLegY+6, lLegX+4, lLegY+12),
-		part(44, 29, 48, 32))
+		layer(4, 20, 8, 26, 0, 16), layer(4, 20, 8, 24, 0, 16), layer(lLegX, lLegY, lLegX+4, lLegY+6, -16, 0),
+		layer(4, 26, 8, 32, 0, 16), "", layer(lLegX, lLegY+6, lLegX+4, lLegY+12, -16, 0),
+		layer(44, 29, 48, 32, 0, 16))
 	return out
 }
 

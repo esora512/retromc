@@ -120,3 +120,18 @@ func TestSkinRetries(t *testing.T) {
 	}
 	skins.Unlock()
 }
+
+// a 64x64 skin with a hoodie on the second layer: the sleeve covers the arm, so the arm and hand are the sleeve's
+func TestSkinSpriteOverlay(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	paint(img, 44, 20, 48, 32, color.NRGBA{120, 80, 40, 255}) // a brown base arm
+	paint(img, 44, 36, 48, 48, color.NRGBA{20, 20, 20, 255})  // a black sleeve over it
+	paint(img, 20, 20, 28, 32, color.NRGBA{60, 90, 200, 255}) // a blue body, no jacket
+	got := SkinSprite(img)
+	if got[6] != "#141414" || got[18] != "#141414" {
+		t.Errorf("arm %q, hand %q: want the sleeve's #141414", got[6], got[18])
+	}
+	if got[7] != "#3c5ac8" {
+		t.Errorf("body %q: want #3c5ac8 (nothing over it)", got[7])
+	}
+}
