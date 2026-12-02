@@ -528,6 +528,7 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 
 	if m.tick%20 == 0 {
 		b.eatIfHurt(w)
+		b.forgetDeathIfDone()
 		b.loadAround(w)
 	}
 	if ms := &pl.MovementState; ms.VelocityChanged || ms.UntrackVelocityIn > 0 {
@@ -652,6 +653,23 @@ func (b *Bot) gravity(w *level.World) bool {
 }
 
 var botFood = map[int16]int16{260: 4, 297: 5, 319: 3, 320: 8, 282: 10, 322: 20, 349: 2, 350: 5, 357: 1}
+
+// forgetDeathIfDone: the mark where it died goes once it's been back there (it picks up what lies at its feet), or
+// once its things have vanished anyway (5 minutes); collecting deals with the mark itself
+func (b *Bot) forgetDeathIfDone() {
+	d, pl := b.Death, b.pl
+	if d == nil || b.Task.Kind == "collect" {
+		return
+	}
+	if d.Time > 0 && time.Since(time.Unix(d.Time, 0)) > 6*time.Minute {
+		b.Death = nil
+		return
+	}
+	if d.Dim == pl.Dimension && math.Hypot(d.X-pl.X, d.Z-pl.Z) <= 3 && math.Abs(d.Y-pl.Y) <= 3 {
+		b.Death = nil
+		b.event("Back where it died")
+	}
+}
 
 // eatIfHurt: low on health and not in a fight (there eating takes a turn), it eats something
 func (b *Bot) eatIfHurt(w *level.World) {

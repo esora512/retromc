@@ -76,11 +76,17 @@ func mobWantsToAttack(m *entities.Mob, p *player.Player, dist, reach float32) bo
 	if until, ok := combat.calm[[2]int32{m.EntityId, p.GetEntityId()}]; ok && combat.tick < until {
 		return false
 	}
+	if e := combat.byPlayer[p.GetEntityId()]; e != nil && combat.byMob[m.EntityId] == nil && len(e.Mobs) >= maxFightMobs {
+		return false // the fight is full: it waits its chance (and doesn't hurt anyone meanwhile)
+	}
 	if combat.byMob[m.EntityId] == nil {
 		combat.start(p, m, false)
 	}
 	return false
 }
+
+// maxFightMobs: at most this many mobs fight one player at once (with turns, more is a sure loss)
+const maxFightMobs = 2
 
 func (c *combatState) start(p *player.Player, m *entities.Mob, playerFirst bool) *Encounter {
 	pid := p.GetEntityId()
@@ -172,6 +178,10 @@ func (c *combatState) playerAttacks(p *player.Player, m *entities.Mob, heavy boo
 	case e == nil:
 		e = c.start(p, m, true)
 	case c.byMob[m.EntityId] == nil: // a new mob joins your fight; hitting it is your turn, if it's your turn
+		if len(e.Mobs) >= maxFightMobs {
+			c.nag(p, "§7You're fighting two already: finish one first")
+			return
+		}
 		if !e.playerTurn() {
 			c.nag(p, "§7Not your turn")
 			return
@@ -451,6 +461,9 @@ func (b *Bot) combatTurn(e *Encounter, waited int64) {
 		} else if b.pl.HP <= 6 {
 			choice.Kind = "flee"
 		}
+		if watching { // you were there but didn't choose in time
+			e.say(false, "Time's up: it went for %s by itself", map[string]string{"light": "a light attack", "eat": "something to eat", "flee": "running away"}[choice.Kind])
+		}
 		b.fight = choice
 	}
 	if choice.Kind == "eat" { // eating takes its turn
@@ -512,6 +525,7 @@ type CombatView struct {
 	YourTurn bool        `json:"yourTurn"`
 	Waiting  bool        `json:"waiting"` // it's waiting for your choice
 	Left     float64     `json:"left"`    // seconds left to choose
+	Total    float64     `json:"total"`   // seconds there are to choose
 	Chosen   string      `json:"chosen,omitempty"`
 	Enemies  []EnemyView `json:"enemies"`
 	Log      []string    `json:"log"`
@@ -548,6 +562,7 @@ func (b *Bot) combatView() *CombatView {
 	if v.YourTurn && b.fight == nil {
 		v.Waiting = true
 		v.Left = float64(botWaitTicks-(combat.tick-e.TurnAt)) / 20
+		v.Total = float64(botWaitTicks) / 20
 	}
 	for i, m := range e.Mobs {
 		v.Enemies = append(v.Enemies, EnemyView{Id: m.EntityId, Name: mobName(m), HP: max(0, m.HP), Max: entities.MaxHealth(m.MobType),
@@ -599,6 +614,9 @@ func (b *Bot) fightOrder(w *level.World, cmd string, args []string) (string, err
 		if e == nil {
 			e = combat.start(b.pl, m, true)
 		} else if combat.byMob[m.EntityId] == nil {
+			if len(e.Mobs) >= maxFightMobs {
+				return "", fmt.Errorf("it's fighting two already: finish one first")
+			}
 			combat.start(b.pl, m, true)
 		}
 	} else {

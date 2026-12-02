@@ -158,6 +158,9 @@
   .minedRow canvas { width: calc(10 * var(--u)); height: calc(10 * var(--u)); image-rendering: pixelated; }
   .minedRow span { flex: 1; }
   #fightPanel { border-color: #e0a07a #5a2a1f #5a2a1f #e0a07a; }
+  #turnBar { margin: 0 0 calc(3 * var(--u)); }
+  #turnBar.late i { background: #d83a2a; box-shadow: none; animation: blink .5s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
   #fightTurn.mine { color: var(--good); text-shadow: var(--u) var(--u) 0 var(--good-shadow); }
   #enemies { display: grid; gap: calc(3 * var(--u)); margin-bottom: calc(4 * var(--u)); }
   .enemy { display: grid; grid-template-columns: 1fr auto; gap: var(--u) calc(4 * var(--u)); cursor: pointer;
@@ -252,6 +255,7 @@
 
     <section class="panel" id="fightPanel" hidden>
       <div class="bagHead"><h2 id="fightTitle">Fight!</h2><span id="fightTurn"></span></div>
+      <div id="turnBar" class="bar" hidden title="Time left to choose: then it picks by itself"><i></i></div>
       <div id="enemies"></div>
       <div class="row" id="fightBtns">
         <button id="lightBtn" class="go" title="Likely to hit, normal damage, little wear">Light attack</button>
@@ -288,6 +292,7 @@
         <button id="homeBtn">Unload at home</button>
         <button id="respawnBtn" class="stop" title="Stuck? It dies where it is (dropping what it carries there) and comes back at the world spawn">Respawn at spawn</button>
         <button id="collectBtn" title="Pick up what lies within 48 blocks, and go back for its things where it last died (they vanish after 5 minutes)">Collect items</button>
+        <button id="forgetDeathBtn" hidden title="Take the red X where it died off the map">Clear death mark</button>
       </div>
       <p class="dim">Click a block for what it can do there (walk, mine, make a chest home). Right-click (or hold a finger on it) puts down the block it holds, where the yellow outline shows. Two fingers zoom and move the map.</p>
       <p id="msg"></p>
@@ -489,6 +494,7 @@ $("stopBtn").onclick = () => order("stop");
 $("comeBtn").onclick = () => order("come");
 $("homeBtn").onclick = () => order("deposit");
 $("collectBtn").onclick = () => order("collect");
+$("forgetDeathBtn").onclick = () => order("forgetdeath");
 $("respawnBtn").onclick = () => {
   if (confirm("Respawn at spawn?\n\nIt dies where it is and drops everything it carries there (the red X). " +
               "It comes back at the world spawn. Collect items sends it back for its things, but they vanish after 5 minutes.")) order("kill");
@@ -514,6 +520,7 @@ function showState() {
   $("spawnBtn").disabled = !S.out && S.botsOff;
   if (S.botsOff && !S.out) { st.textContent = "An admin switched bots off for now"; st.className = "bad"; }
   for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount", "collectBtn", "respawnBtn"]) $(id).disabled = !S.out;
+  $("forgetDeathBtn").hidden = !S.death;
   if (!(S.nearby || []).length) { $("mineBtn").disabled = true; $("mineSel").disabled = true; }
   $("comeBtn").disabled = !S.out || !S.ownerOnline;
   $("comeBtn").title = S.ownerOnline ? "" : "You need to be in the game";
@@ -964,7 +971,17 @@ function showSmelt() {
 }
 
 // ---- fights: true turns. On its turn the bot waits for your choice (while this page is open)
-let fightTarget = 0, fightKey = "", turnAlerted = false;
+let fightTarget = 0, fightKey = "", turnAlerted = false, turnDeadline = null;
+// the time left to choose, drained every frame (the state only comes a few times a second)
+function drainTurnBar() {
+  const bar = $("turnBar");
+  if (!turnDeadline || !S || !S.combat) { if (!bar.hidden) bar.hidden = true; return; }
+  const left = Math.max(0, (turnDeadline.at - performance.now()) / 1000);
+  bar.hidden = false;
+  bar.firstChild.style.width = (100 * left / turnDeadline.total).toFixed(1) + "%";
+  bar.classList.toggle("late", left <= 5);
+  $("fightTurn").textContent = `Your turn · ${Math.ceil(left)}s`;
+}
 async function fight(kind) {
   try { await api("cmd", { cmd: "fight", args: fightTarget ? [kind, String(fightTarget)] : [kind] }); pollState(); }
   catch (e) { say(e.message, true); }
@@ -982,6 +999,7 @@ function showFight() {
   const t = $("fightTurn");
   t.className = c.yourTurn ? "mine" : "dim";
   t.textContent = c.over ? "" : c.yourTurn ? (c.waiting ? `Your turn · ${Math.ceil(c.left)}s` : `Your turn: ${c.chosen || "..."}`) : `${c.turn}'s turn`;
+  turnDeadline = c.waiting && !c.over ? { at: performance.now() + c.left * 1000, total: c.total || 30 } : null;
   for (const id of ["lightBtn", "heavyBtn", "fleeBtn"]) $(id).disabled = c.over || !S.out;
   $("eatBtn").disabled = c.over || !S.out || !S.items.some(x => FOOD[x.id]) || S.hp >= 20;
   $("fightBtns").hidden = c.over;
@@ -1658,6 +1676,7 @@ function lantern(fd) {
 let lastFrame = performance.now(), animT = 0;
 function draw(now) {
   requestAnimationFrame(draw);
+  drainTurnBar();
   const dt = Math.min(0.1, (now - lastFrame) / 1000);
   glide(dt); lastFrame = now; animT += dt;
   keepAreaAhead(dt);

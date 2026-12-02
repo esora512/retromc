@@ -198,6 +198,13 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		Bots.Save(w)
 		return "Your bot went home for the day", nil
 	}
+	if cmd == "forgetdeath" { // (also while it isn't out)
+		if b.Death == nil {
+			return "", fmt.Errorf("there's no death mark")
+		}
+		b.Death = nil
+		return "Death mark cleared", nil
+	}
 	if b.pl == nil {
 		return "", fmt.Errorf("your bot isn't out, spawn it first")
 	}
