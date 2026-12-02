@@ -19,6 +19,8 @@
           --good: #6dff5a; --good-shadow: #1b3f16; --bad: #ff6b5a; --bad-shadow: #3f1616; --gold: #f2c94c;
           --font: Monocraft, ui-monospace, Consolas, monospace; }
   @media (max-width: 600px) { :root { --u: 1.5px; } }
+  button, .slot, select, input { touch-action: manipulation; }
+  @media (pointer: coarse) { button { min-height: 40px; } #craftPanel .grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); } }
   * { border-radius: 0 !important; box-sizing: border-box; }
   [hidden] { display: none !important; }
   html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
@@ -216,11 +218,12 @@
         <button id="toolPlace" aria-pressed="true">Place</button>
         <button id="toolFill" aria-pressed="false" title="Fill a hole: the block you point at and everything empty under it">Fill</button>
         <button id="toolErase" aria-pressed="false">Erase</button>
+        <button id="toolRect" aria-pressed="false" title="Drag marks a rectangle (the same as Shift + drag)">Rectangle</button>
         <button id="planClear">Clear plan</button>
         <button id="planUndo" hidden>Undo clear</button>
         <button id="buildGo" class="go">Build it</button>
       </div>
-      <p class="dim" id="buildInfo">Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time.</p>
+      <p class="dim" id="buildInfo">Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag (or Rectangle) marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time.</p>
     </div>
     <div id="areaBar" class="row" hidden>
       <span class="dim" id="areaInfo"></span>
@@ -286,7 +289,7 @@
         <button id="respawnBtn" class="stop" title="Stuck? It dies where it is (dropping what it carries there) and comes back at the world spawn">Respawn at spawn</button>
         <button id="collectBtn" title="Pick up what lies within 48 blocks, and go back for its things where it last died (they vanish after 5 minutes)">Collect items</button>
       </div>
-      <p class="dim">Click a block for what it can do there (walk, mine, make a chest home). Right-click puts down the block it holds, where the yellow outline shows.</p>
+      <p class="dim">Click a block for what it can do there (walk, mine, make a chest home). Right-click (or hold a finger on it) puts down the block it holds, where the yellow outline shows. Two fingers zoom and move the map.</p>
       <p id="msg"></p>
     </section>
 
@@ -717,6 +720,7 @@ function setTool(t) {
   for (const n of ["place", "fill", "erase"]) $("tool" + n[0].toUpperCase() + n.slice(1)).setAttribute("aria-pressed", t === n);
 }
 $("toolFill").onclick = () => setTool("fill");
+$("toolRect").onclick = () => { rectMode = !rectMode; $("toolRect").setAttribute("aria-pressed", rectMode); };
 $("toolPlace").onclick = () => setTool("place");
 $("toolErase").onclick = () => setTool("erase");
 $("buildBtn").onclick = () => {
@@ -768,7 +772,7 @@ function showBuild() {
   const needs = (B.needs || []).map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : " ✓")).join(", ");
   $("buildInfo").textContent = plan.size
     ? `${plan.size} planned, ${B.left} still to do${B.remove ? ` (${B.remove} to take away)` : ""}${needs ? ": " + needs : ""}. Right-click (or Erase): unplan a block, or mark a real one to take away.`
-    : "Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time. Nothing is built until you press Build it.";
+    : "Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag (or Rectangle) marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time. Nothing is built until you press Build it.";
   $("buildGo").disabled = !S.out || !B.left;
 }
 // where a click at (mx, my) would put a block (or which planned one it would take away)
@@ -898,7 +902,21 @@ function applyTarget(t) {
 }
 
 // ---- crafting: what it can make from its bag right now first
-let craftKey = "", craftAll = false;
+let craftKey = "", craftAll = false, touchCraft = null;
+// what the last press on the page was made with (a phone's finger works a bit differently: no hover, no right button)
+let lastPointer = "mouse";
+document.addEventListener("pointerdown", e => { lastPointer = e.pointerType || "mouse"; }, true);
+// a finger held on el for half a second does fn (instead of the click)
+function onHold(el, fn) {
+  let t = null;
+  el.addEventListener("pointerdown", e => {
+    if (e.pointerType === "mouse") return;
+    t = setTimeout(() => { t = "done"; if (navigator.vibrate) navigator.vibrate(15); fn(); }, 500);
+  });
+  const stop = () => { if (t !== "done") clearTimeout(t); };
+  el.addEventListener("pointerup", stop); el.addEventListener("pointerleave", stop); el.addEventListener("pointercancel", stop);
+  el.addEventListener("click", e => { if (t === "done") { t = null; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+}
 $("craftAll").onclick = () => { craftAll = !craftAll; $("craftAll").setAttribute("aria-pressed", craftAll); $("craftAll").textContent = craftAll ? "Only what it can" : "Show all"; craftKey = ""; showCraft(); };
 function showCraft() {
   const list = (S.recipes || []).slice().sort((a, b) => (b.can > 0) - (a.can > 0) || a.name.localeCompare(b.name));
@@ -913,12 +931,18 @@ function showCraft() {
   const hasTable = S.tableNear || S.items.some(x => x.id === 58);
   for (const r of shown) {
     const ok = r.can > 0 && (!r.table || hasTable);
-    const d = slotDiv({ id: r.id, meta: 0, count: r.count, name: r.name }, ok ? () => order("craft", [r.key, "1"]) : null);
+    const name = () => $("craftName").textContent = r.name[0].toUpperCase() + r.name.slice(1) + (r.count > 1 ? " ×" + r.count : "") + (touchCraft === r.key ? " · tap again to craft, hold for all" : "");
+    const d = slotDiv({ id: r.id, meta: 0, count: r.count, name: r.name }, () => {
+      if (lastPointer !== "mouse" && touchCraft !== r.key) { touchCraft = r.key; craftKey = ""; showCraft(); name(); return; }   // on a phone: the first tap says what it is
+      if (ok) order("craft", [r.key, "1"]);
+    });
     if (!ok) d.classList.add("no");
+    if (touchCraft === r.key) d.classList.add("picked");
     d.title = "";
-    d.onmouseenter = () => $("craftName").textContent = r.name[0].toUpperCase() + r.name.slice(1) + (r.count > 1 ? " ×" + r.count : "");
+    d.onmouseenter = name;
     d.onmouseleave = () => $("craftName").textContent = "\u00a0";
     d.oncontextmenu = e => { e.preventDefault(); if (ok) order("craft", [r.key, String(r.can)]); };   // as many as it can
+    onHold(d, () => { if (ok) order("craft", [r.key, String(r.can)]); });
     box.appendChild(d);
   }
   showSmelt();
@@ -1841,8 +1865,37 @@ let lastTx = 0, lastTy = 0;
 // dragging moves the map (and stops following the bot); a click without a drag opens the block menu
 let drag = null;
 const mapXY = e => { const r = viewEl.getBoundingClientRect(); return [Math.floor((e.clientX - r.left - lastTx) / view.zoom), Math.floor((e.clientY - r.top - lastTy) / view.zoom)]; };
+// Touch: two fingers pinch to zoom and move the map; holding a finger still is a right-click (put down the block it
+// holds, or erase while building); the Rectangle button stands in for Shift while building.
+const touches = new Map();
+let pinch = null, longTimer = null;
+const isTouch = e => e.pointerType === "touch" || e.pointerType === "pen";
+function twoFingers() { const [a, b] = [...touches.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; }
+function panBy(dx, dy) {   // the map moved (dx, dy) screen pixels under your finger
+  if (view.side && sideCam) {
+    const c = cellPx();
+    sideCam = { h: sideCam.h - dx / c, y: sideCam.y + dy / c };
+  } else if (cam && T) {   // move the camera's point in the world the other way, on the ground plane
+    const z = view.zoom, s = T.s, mx = dx / z, my = dy / z;
+    const du = (mx / (2 * s) + my / s) / 2, dv = (my / s - mx / (2 * s)) / 2, nu = T.normals[2], nv = T.normals[1];
+    cam = { x: cam.x - du * nu[0] - dv * nv[0], y: cam.y, z: cam.z - du * nu[2] - dv * nv[2] };
+  } else return;
+  view.follow = false; $("followBtn").setAttribute("aria-pressed", "false");
+}
+let rectMode = false;   // the Rectangle button: a drag marks a rectangle (like Shift + drag)
 viewEl.addEventListener("pointerdown", e => {
   if (e.target.closest("#menu")) return;
+  if (isTouch(e)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size >= 2) {   // a second finger: pinch (whatever the first one started is dropped)
+    clearTimeout(longTimer);
+    if (drag && drag.rect) hover = null;
+    drag = null;
+    const f = twoFingers();
+    pinch = { ...f, zoom: view.zoom, lx: f.mx, ly: f.my };
+    viewEl.setPointerCapture(e.pointerId);
+    return;
+  }
+  const rectDrag = buildMode && (e.shiftKey || rectMode);
   if (areaMode && e.button === 0) {   // selecting an area to mine
     const p = areaPoint(e);
     if (p) {
@@ -1851,11 +1904,11 @@ viewEl.addEventListener("pointerdown", e => {
       return;
     }
   }
-  if (view.side && buildMode && e.shiftKey) {   // a rectangle in the slice
+  if (view.side && rectDrag) {   // a rectangle in the slice
     const erase = e.button === 2 || buildTool === "erase", start = sideCellAt(e);
     if (start) { drag = { rect: true, side: true, start, erase, cells: [] }; viewEl.setPointerCapture(e.pointerId); return; }
   }
-  if (!view.side && buildMode && e.shiftKey && T) {   // a rectangle on this layer
+  if (!view.side && rectDrag && T) {   // a rectangle on this layer
     const erase = e.button === 2 || buildTool === "erase", [mx, my] = mapXY(e), start = buildTarget(mx, my, erase);
     if (start) {
       drag = { rect: true, start, erase, cells: [] };
@@ -1863,10 +1916,28 @@ viewEl.addEventListener("pointerdown", e => {
       return;
     }
   }
-  drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, moved: false };
+  drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, touch: isTouch(e) };
   viewEl.setPointerCapture(e.pointerId);
+  if (drag.touch && !areaMode) {   // held still: a right-click
+    const at = { clientX: e.clientX, clientY: e.clientY, button: 2 }, d = drag;
+    clearTimeout(longTimer);
+    longTimer = setTimeout(() => {
+      if (drag !== d || d.moved || touches.size !== 1) return;
+      d.long = true;
+      if (navigator.vibrate) navigator.vibrate(15);
+      if (view.side) sideClick(at); else clickMap(at);
+    }, 500);
+  }
 });
 viewEl.addEventListener("pointermove", e => {
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && touches.size >= 2) {
+    const f = twoFingers();
+    view.zoom = Math.max(1, Math.min(10, Math.round(pinch.zoom * f.d / pinch.d)));
+    panBy(f.mx - pinch.lx, f.my - pinch.ly);
+    pinch.lx = f.mx; pinch.ly = f.my;
+    return;
+  }
   if (!drag) return;
   if (drag.sel) { const p = areaEnd(e, areaSel.a); if (p) { areaSel.b = p; showArea(); } return; }
   if (drag.rect && drag.side) {
@@ -1881,23 +1952,22 @@ viewEl.addEventListener("pointermove", e => {
     return;
   }
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (Math.abs(dx) + Math.abs(dy) > 4) { drag.moved = true; viewEl.classList.add("dragging"); }
-  if (drag.moved && view.side && sideCam) {   // the side view pans left, right, up and down
-    const c = cellPx();
-    sideCam = { h: sideCam.h - (e.clientX - drag.lx) / c, y: sideCam.y + (e.clientY - drag.ly) / c };
-    view.follow = false; $("followBtn").setAttribute("aria-pressed", "false");
-  } else if (drag.moved && cam && T) {
-    // the screen moved by (mx, my): move the camera's point in the world the other way, on the ground plane
-    const z = view.zoom, s = T.s, mx = (e.clientX - drag.lx) / z, my = (e.clientY - drag.ly) / z;
-    const du = (mx / (2 * s) + my / s) / 2, dv = (my / s - mx / (2 * s)) / 2, nu = T.normals[2], nv = T.normals[1];
-    cam = { x: cam.x - du * nu[0] - dv * nv[0], y: cam.y, z: cam.z - du * nu[2] - dv * nv[2] };
-    view.follow = false; $("followBtn").setAttribute("aria-pressed", "false");
-  }
+  if (Math.abs(dx) + Math.abs(dy) > (drag.touch ? 10 : 4)) { drag.moved = true; viewEl.classList.add("dragging"); }
+  if (drag.moved) panBy(e.clientX - drag.lx, e.clientY - drag.ly);
   drag.lx = e.clientX; drag.ly = e.clientY;
 });
+function fingerUp(e) {
+  touches.delete(e.pointerId);
+  clearTimeout(longTimer);
+  if (pinch) { if (touches.size < 2) { pinch = null; drag = null; saveView(); } return true; }   // (no click after a pinch)
+  return false;
+}
+viewEl.addEventListener("pointercancel", e => { fingerUp(e); drag = null; viewEl.classList.remove("dragging"); });
 viewEl.addEventListener("pointerup", e => {
   viewEl.classList.remove("dragging");
+  if (fingerUp(e)) return;
   const d = drag; drag = null;
+  if (d && d.long) return;   // the hold already did its right-click
   if (d && d.sel) return;
   if (d && d.rect && d.side) { const end = sideCellAt(e); applyRect(end ? sideRect(d.start, end, d.erase) : d.cells); hover = null; return; }
   if (d && d.rect) { const [mx, my] = mapXY(e); applyRect(rectCells(d.start, mx, my, d.erase)); hover = null; return; }
@@ -2289,7 +2359,7 @@ function showArea() {
   $("areaDepthLabel").textContent = areaSel && areaSel.side ? "deep (into the screen)" : "layers deep";
   $("areaDepth").hidden = $("areaDepthLabel").hidden = $("areaGo").hidden = $("areaCancel").hidden = !areaMode;
   if (!areaMode && job) $("areaInfo").textContent = `Mining an area: ${job.done} of ${job.want}`;
-  else if (!box) $("areaInfo").textContent = "Drag over the blocks to mine (right-drag moves the map)." + (job ? ` Now: ${job.done} of ${job.want}.` : "");
+  else if (!box) $("areaInfo").textContent = "Drag over the blocks to mine (right-drag, or two fingers, moves the map)." + (job ? ` Now: ${job.done} of ${job.want}.` : "");
   else {
     const n = boxSize(box);
     $("areaInfo").textContent = `${box.hi.x - box.lo.x + 1} × ${box.hi.z - box.lo.z + 1} × ${box.hi.y - box.lo.y + 1}: ${n} blocks` + (n > 4096 ? " (at most 4096)" : "");

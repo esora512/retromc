@@ -97,3 +97,6 @@ AI use in this repo is okay. The main goal is to have fun and realize ideas. Avo
 
 ### Food and the home chest
 Food heals right away, as in Beta 1.7.3 (bread 2½ hearts, cooked porkchop 4, stew 5 and its bowl back...). The bot eats by itself when it's down to 7 hearts (outside fights), picking what fills it up with the least waste; click food in the Bag panel and **Eat** to feed it yourself (`/bot eat [slot]`). **Store** next to it takes just that stack to the home chest (`/bot store <slot>`), tools included; **Unload at home** still puts everything away at once.
+
+### On a phone
+The page works on phones too: tap a block for its menu, **hold a finger** on it for what a right-click does (put down the block it holds; erase while building), drag with one finger to move the map and **pinch** to zoom (two fingers also move it while selecting an area). While building, **Rectangle** stands in for Shift + drag. In the Craft panel the first tap says what it is, a second tap crafts it, and holding crafts as many as it can.
