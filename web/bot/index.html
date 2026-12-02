@@ -758,14 +758,22 @@ function buildTarget(mx, my, erase) {
   }
   return t;
 }
-let hover = null;
+let hover = null, pointed = null, selected = null;   // pointed: the block under the pointer; selected: the one clicked
+function blockAtPixel(mx, my) {
+  if (!T || mx < 0 || my < 0 || mx >= T.W || my >= T.H) return null;
+  const p = T.pick[my * T.W + mx];
+  if (p < 0) return null;
+  const a = T.area, idx = p & (GHOST - 1);
+  return { x: idx % a.sx + a.x0, z: Math.floor(idx / a.sx) % a.sz + a.z0, y: Math.floor(idx / (a.sx * a.sz)) + a.y0 };
+}
 $("view").addEventListener("pointermove", e => {   // ($("view"): viewEl is set up further down)
-  if (!buildMode || drag || !T) { hover = null; return; }
   const r = $("view").getBoundingClientRect();
   const mx = Math.floor((e.clientX - r.left - lastTx) / view.zoom), my = Math.floor((e.clientY - r.top - lastTy) / view.zoom);
+  pointed = !buildMode && !drag && S && S.out ? blockAtPixel(mx, my) : null;
+  if (!buildMode || drag || !T) { hover = null; return; }
   hover = buildTarget(mx, my, buildTool === "erase" || (e.buttons & 2) !== 0);
 });
-$("view").addEventListener("pointerleave", () => { hover = null; });
+$("view").addEventListener("pointerleave", () => { hover = null; pointed = null; });
 
 // Shift + drag while building marks a whole rectangle on one layer (like designating in Dwarf Fortress): to dig
 // out (Erase / right button) or to fill with what it holds. The rectangle stays at the layer where you started.
@@ -1182,6 +1190,16 @@ function faceTex(id, meta, side, n) {
 
 // the pixels of one cube at size SC: [dx, dy, face (0 top, 1 left side, 2 right side), texture x, texture y]
 const cubeCache = new Map();
+// the cube's pixels with a flag for the ones on its outline or between its faces (for the pointed-at outline)
+const edgeCache = new Map();
+function cubeEdges(s) {
+  if (edgeCache.has(s)) return edgeCache.get(s);
+  const at = new Map(cubePixels(s).map(([dx, dy, f]) => [dx + "," + dy, f]));
+  const out = cubePixels(s).map(([dx, dy, f]) => [dx, dy,
+    [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([ox, oy]) => at.get((dx + ox) + "," + (dy + oy)) !== f)]);
+  edgeCache.set(s, out);
+  return out;
+}
 function cubePixels(s) {
   if (cubeCache.has(s)) return cubeCache.get(s);
   const px = [], n = 2 * s, cl = v => Math.min(n - 1, Math.max(0, Math.floor(v * n)));
@@ -1657,6 +1675,18 @@ function draw(now) {
       fd[q*4] = fd[q*4] * (1 - a) + col[0] * a; fd[q*4+1] = fd[q*4+1] * (1 - a) + col[1] * a; fd[q*4+2] = fd[q*4+2] * (1 - a) + col[2] * a;
     }
   }
+  // outside building: the block under the pointer, and the one whose menu is open, get an outline
+  const outlined = !$("menu").hidden && selected ? selected : !buildMode && !drag ? pointed : null;
+  if (outlined) {
+    const sc = toScreen(outlined.x + 0.5, outlined.y + 1, outlined.z + 0.5), px = Math.round(sc.x) - 2 * s, py = Math.round(sc.y) - s;
+    const sel = outlined === selected, col = sel ? [255, 220, 80] : [255, 255, 255];
+    for (const [dx, dy, edge] of cubeEdges(s)) {
+      const x = px + dx, y = py + dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      const q = y * W + x, a = edge ? (sel ? 0.95 : 0.8) : sel ? 0.22 : 0.12;
+      fd[q*4] = fd[q*4] * (1 - a) + col[0] * a; fd[q*4+1] = fd[q*4+1] * (1 - a) + col[1] * a; fd[q*4+2] = fd[q*4+2] * (1 - a) + col[2] * a;
+    }
+  }
   g.putImageData(frame, 0, 0);
   place(me, dt);
 }
@@ -1812,6 +1842,7 @@ function clickMap(e) {
   const x = idx % A.sx, z = Math.floor(idx / A.sx) % A.sz, y = Math.floor(idx / (A.sx * A.sz));
   const id = A.ids[idx], wx = x + A.x0, wy = y + A.y0, wz = z + A.z0;
   const name = BLOCKNAMES[id] || (CLEAR[id] ? "ground" : "block");
+  selected = { x: wx, y: wy, z: wz };   // outlined while its menu is open
   menu.innerHTML = "";
   const p = document.createElement("p"); p.className = "dim"; p.textContent = `${name} at ${wx} ${wy} ${wz}`; menu.appendChild(p);
   const add = (label, fn, cls) => { const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { menu.hidden = true; fn(); }; menu.appendChild(b); };
@@ -1822,7 +1853,10 @@ function clickMap(e) {
   if (id === 54) add("Make this home", () => order("sethome", [String(wx), String(wy), String(wz)]), "go");
   add("Close", () => {});
   menu.hidden = false;
-  const left = Math.min(e.clientX - r.left + 8, r.width - menu.offsetWidth - 4), top = Math.min(e.clientY - r.top + 8, r.height - menu.offsetHeight - 4);
+  // beside the block, not over it (it stays outlined while the menu is open): right of it, or left if there's no room
+  const gap = 2 * T.s * view.zoom + 8, cx = e.clientX - r.left, cy = e.clientY - r.top;
+  const left = cx + gap + menu.offsetWidth <= r.width - 4 ? cx + gap : cx - gap - menu.offsetWidth;
+  const top = Math.min(cy - menu.offsetHeight / 3, r.height - menu.offsetHeight - 4);
   menu.style.left = Math.max(4, left) + "px"; menu.style.top = Math.max(4, top) + "px";
 }
 
