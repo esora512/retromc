@@ -357,7 +357,7 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		}
 		goal := BlockPos{int32(c[0]), int32(c[1]), int32(c[2])}
 		dx, dz := float64(goal.X)-b.pl.X, float64(goal.Z)-b.pl.Z
-		if dx*dx+dz*dz <= 64*64 && w.IsLoaded(goal.X, goal.Z, b.pl.Dimension) && !standable(w, goal, b.pl.Dimension) {
+		if dx*dx+dz*dz <= 64*64 && w.IsLoaded(goal.X, goal.Z, b.pl.Dimension) && !standable(w, goal, b.pl.Dimension) && !floating(w, goal, b.pl.Dimension) {
 			if g, ok := groundAt(w, goal.X, goal.Z, goal.Y, b.pl.Dimension); ok {
 				goal = g // the nearest place to stand in that column, so a rough height still works
 			}
