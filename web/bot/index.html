@@ -78,6 +78,7 @@
              radial-gradient(1px 1px at 72% 71%, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 33% 83%, #eef 50%, transparent 51%),
              radial-gradient(1px 1px at 88% 88%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 46% 96%, #fff 50%, transparent 51%);
            background-size: 240px 240px; transition: opacity 2s; }
+  #sideCv { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
   #cv { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; transform-origin: 0 0; }
   .tag { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; pointer-events: none; color: #fff;
          background: rgba(0,0,0,.45); padding: 0 calc(2 * var(--u)) var(--u); text-shadow: var(--u) var(--u) 0 var(--shadow); }
@@ -198,6 +199,7 @@
       <button id="cutBtn" title="Cut away what's above the bot">Cut: auto</button>
       <button id="layerDown" title="Slice the map one layer lower (Page Down, or Shift + wheel)">&#9660;</button><button id="layerUp" title="Slice the map one layer higher (Page Up, or Shift + wheel)">&#9650;</button>
       <button id="detailBtn" title="Size of a block on the map">Detail: 8 px</button>
+      <button id="sideBtn" aria-pressed="false" title="A cross-section through the bot, seen from the side (like Terraria): good for digging down">Side view</button>
       <button id="followBtn" aria-pressed="true">Follow</button>
       <button id="buildBtn" aria-pressed="false" title="Draw what the bot should build">Build</button>
       <span class="sp"></span>
@@ -219,6 +221,7 @@
     <div id="view">
       <div id="stars"></div>
       <canvas id="cv"></canvas>
+      <canvas id="sideCv" hidden></canvas>
       <div id="tags"></div>
       <div id="bubble" class="panel" hidden></div>
       <div id="menu" class="panel" hidden></div>
@@ -393,7 +396,7 @@ let A = null, nextA = null;   // the area on screen, and a newer one being drawn
 let areaAt = 0, areaFor = null, lastBreakSeen = -1;
 let view = { k: 0, zoom: 2, cut: "auto", detail: 2, follow: true };
 try { Object.assign(view, JSON.parse(localStorage.getItem("retromc-bot-view") || "{}")); view.follow = true; } catch (e) {}
-const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut === "layer" ? "auto" : view.cut, detail: view.detail })); } catch (e) {} };
+const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut === "layer" ? "auto" : view.cut, detail: view.detail, side: !!view.side })); } catch (e) {} };
 
 async function pollState() {
   try {
@@ -767,6 +770,12 @@ function blockAtPixel(mx, my) {
   return { x: idx % a.sx + a.x0, z: Math.floor(idx / a.sx) % a.sz + a.z0, y: Math.floor(idx / (a.sx * a.sz)) + a.y0 };
 }
 $("view").addEventListener("pointermove", e => {   // ($("view"): viewEl is set up further down)
+  if (view.side) {
+    const cell = drag ? null : sideCellAt(e);
+    pointed = !buildMode && cell && cell.i >= 0 && S && S.out ? cell.w : null;
+    if (!drag) hover = buildMode && cell ? sideTarget(cell, buildTool === "erase" || (e.buttons & 2) !== 0) : null;
+    return;
+  }
   const r = $("view").getBoundingClientRect();
   const mx = Math.floor((e.clientX - r.left - lastTx) / view.zoom), my = Math.floor((e.clientY - r.top - lastTy) / view.zoom);
   pointed = !buildMode && !drag && S && S.out ? blockAtPixel(mx, my) : null;
@@ -813,8 +822,8 @@ function applyRect(cells) {
 }
 
 // a click on the map while building: a block against the side you clicked, or away with the one you clicked
-function buildClick(mx, my, erase) {
-  const t = buildTarget(mx, my, erase);   // exactly what the preview showed
+function buildClick(mx, my, erase) { applyTarget(buildTarget(mx, my, erase)); }   // exactly what the preview showed
+function applyTarget(t) {
   if (!t) return;
   if (t.erase) plan.delete(pkey(t.x, t.y, t.z));
   else if (t.remove) plan.set(pkey(t.x, t.y, t.z), { x: t.x, y: t.y, z: t.z, id: 0 });
@@ -1561,6 +1570,11 @@ function draw(now) {
   const dt = Math.min(0.1, (now - lastFrame) / 1000);
   glide(dt); lastFrame = now; animT += dt;
   keepAreaAhead(dt);
+  if (view.side) {   // the side view draws straight from the area: no isometric drawing needed
+    if (nextA) { A = nextA; nextA = null; }
+    if (S) drawSide(dt);
+    return;
+  }
   driveRaster();
   if (!T || !S) return;
   const { W, H, key, s } = T;
@@ -1737,7 +1751,11 @@ let drag = null;
 const mapXY = e => { const r = viewEl.getBoundingClientRect(); return [Math.floor((e.clientX - r.left - lastTx) / view.zoom), Math.floor((e.clientY - r.top - lastTy) / view.zoom)]; };
 viewEl.addEventListener("pointerdown", e => {
   if (e.target.closest("#menu")) return;
-  if (buildMode && e.shiftKey && T) {   // a rectangle on this layer
+  if (view.side && buildMode && e.shiftKey) {   // a rectangle in the slice
+    const erase = e.button === 2 || buildTool === "erase", start = sideCellAt(e);
+    if (start) { drag = { rect: true, side: true, start, erase, cells: [] }; viewEl.setPointerCapture(e.pointerId); return; }
+  }
+  if (!view.side && buildMode && e.shiftKey && T) {   // a rectangle on this layer
     const erase = e.button === 2 || buildTool === "erase", [mx, my] = mapXY(e), start = buildTarget(mx, my, erase);
     if (start) {
       drag = { rect: true, start, erase, cells: [] };
@@ -1750,6 +1768,11 @@ viewEl.addEventListener("pointerdown", e => {
 });
 viewEl.addEventListener("pointermove", e => {
   if (!drag) return;
+  if (drag.rect && drag.side) {
+    const end = sideCellAt(e);
+    if (end) { drag.cells = sideRect(drag.start, end, drag.erase); hover = { ...drag.start.w, cells: drag.cells, remove: drag.erase }; }
+    return;
+  }
   if (drag.rect) {
     const [mx, my] = mapXY(e);
     drag.cells = rectCells(drag.start, mx, my, drag.erase);
@@ -1758,7 +1781,11 @@ viewEl.addEventListener("pointermove", e => {
   }
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (Math.abs(dx) + Math.abs(dy) > 4) { drag.moved = true; viewEl.classList.add("dragging"); }
-  if (drag.moved && cam && T) {
+  if (drag.moved && view.side && sideCam) {   // the side view pans left, right, up and down
+    const c = cellPx();
+    sideCam = { h: sideCam.h - (e.clientX - drag.lx) / c, y: sideCam.y + (e.clientY - drag.ly) / c };
+    view.follow = false; $("followBtn").setAttribute("aria-pressed", "false");
+  } else if (drag.moved && cam && T) {
     // the screen moved by (mx, my): move the camera's point in the world the other way, on the ground plane
     const z = view.zoom, s = T.s, mx = (e.clientX - drag.lx) / z, my = (e.clientY - drag.ly) / z;
     const du = (mx / (2 * s) + my / s) / 2, dv = (my / s - mx / (2 * s)) / 2, nu = T.normals[2], nv = T.normals[1];
@@ -1770,20 +1797,24 @@ viewEl.addEventListener("pointermove", e => {
 viewEl.addEventListener("pointerup", e => {
   viewEl.classList.remove("dragging");
   const d = drag; drag = null;
+  if (d && d.rect && d.side) { const end = sideCellAt(e); applyRect(end ? sideRect(d.start, end, d.erase) : d.cells); hover = null; return; }
   if (d && d.rect) { const [mx, my] = mapXY(e); applyRect(rectCells(d.start, mx, my, d.erase)); hover = null; return; }
   if (!d || d.moved) { if (d && d.moved) { view.follow = false; $("followBtn").setAttribute("aria-pressed", "false"); } return; }
-  clickMap(e);
+  if (view.side) sideClick(e); else clickMap(e);
 });
 $("followBtn").onclick = () => { view.follow = true; $("followBtn").setAttribute("aria-pressed", "true"); };
 $("zoomIn").onclick = () => { view.zoom = Math.min(10, view.zoom + 1); saveView(); };
 $("zoomOut").onclick = () => { view.zoom = Math.max(1, view.zoom - 1); saveView(); };
-$("rotL").onclick = () => { view.k = (view.k + 3) & 3; terrainDirty = true; saveView(); };
-$("rotR").onclick = () => { view.k = (view.k + 1) & 3; terrainDirty = true; saveView(); };
+$("rotL").onclick = () => { view.k = (view.k + 3) & 3; terrainDirty = true; sideCam = null; showCut(); saveView(); };
+$("rotR").onclick = () => { view.k = (view.k + 1) & 3; terrainDirty = true; sideCam = null; showCut(); saveView(); };
 const CUTS = ["auto", "on", "off"];
-const showCut = () => $("cutBtn").textContent = view.cut === "layer" ? "Layer: y " + view.layer : "Cut: " + view.cut;
+const showCut = () => $("cutBtn").textContent = view.side
+  ? `Slice: ${orient().d} ${sliceD()}` + (view.sliceOff ? ` (${view.sliceOff > 0 ? "+" : ""}${view.sliceOff})` : "")
+  : view.cut === "layer" ? "Layer: y " + view.layer : "Cut: " + view.cut;
 // slicing the map a layer at a time (like Dwarf Fortress or Timberborn): what's at the slice is seen from above,
 // so you can click straight down into a hole or the rock under the bot
 function stepLayer(d) {
+  if (view.side) { view.sliceOff = (view.sliceOff || 0) + d; hover = null; showCut(); return; }   // the slice: further in or out
   if (!A) return;
   const now = view.cut === "layer" ? view.layer : A.y0 + Math.min(A.sy - 1, cutLevel(A));
   view.layer = Math.max(A.y0, Math.min(A.y0 + A.sy - 1, now + d));
@@ -1802,7 +1833,7 @@ $("detailBtn").onclick = () => {   // keep the map about the same size on screen
   view.zoom = Math.max(1, Math.round(view.zoom * old / view.detail));
   showDetail(); terrainDirty = true; saveView();
 };
-$("cutBtn").onclick = () => { view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };   // (from a layer: back to auto)
+$("cutBtn").onclick = () => { if (view.side) { view.sliceOff = 0; showCut(); return; } view.cut = CUTS[(CUTS.indexOf(view.cut) + 1) % 3]; showCut(); terrainDirty = true; saveView(); };   // (from a layer: back to auto)
 viewEl.addEventListener("contextmenu", e => { if (buildMode) e.preventDefault(); });   // right-click erases
 viewEl.addEventListener("wheel", e => { e.preventDefault(); if (e.shiftKey) { stepLayer(e.deltaY < 0 || e.deltaX < 0 ? 1 : -1); return; } view.zoom = Math.max(1, Math.min(10, view.zoom + (e.deltaY < 0 ? 1 : -1))); saveView(); }, { passive: false });
 
@@ -1823,25 +1854,31 @@ function clickMap(e) {
     const p = lerpEntity(e.id, "e", e), sc = toScreen(p.x, p.y, p.z);
     return { e, d: Math.hypot(mx - sc.x, my - (sc.y - 3 * T.s)) };
   }).filter(m => m.d < 5 * T.s).sort((a, b) => a.d - b.d)[0];
-  if (mob) {
-    menu.innerHTML = "";
-    const p = document.createElement("p"); p.className = "dim";
-    p.textContent = mob.e.name[0].toUpperCase() + mob.e.name.slice(1); menu.appendChild(p);
-    const add = (label, fn, cls) => { const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { menu.hidden = true; fn(); }; menu.appendChild(b); };
-    add("Attack (light)", () => order("attack", [String(mob.e.id), "light"]), "go");
-    add("Attack (heavy)", () => order("attack", [String(mob.e.id), "heavy"]), "stop");
-    add("Close", () => {});
-    menu.hidden = false;
-    const left = Math.min(e.clientX - r.left + 8, r.width - menu.offsetWidth - 4), top = Math.min(e.clientY - r.top + 8, r.height - menu.offsetHeight - 4);
-    menu.style.left = Math.max(4, left) + "px"; menu.style.top = Math.max(4, top) + "px";
-    return;
-  }
+  if (mob) { mobMenu(e, mob.e); return; }
   const picked = T.pick[my * T.W + mx];
   if (picked < 0) return;
   const idx = picked & (GHOST - 1);
   const x = idx % A.sx, z = Math.floor(idx / A.sx) % A.sz, y = Math.floor(idx / (A.sx * A.sz));
-  const id = A.ids[idx], wx = x + A.x0, wy = y + A.y0, wz = z + A.z0;
-  const name = BLOCKNAMES[id] || (CLEAR[id] ? "ground" : "block");
+  blockMenu(e, x + A.x0, y + A.y0, z + A.z0, A.ids[idx], 2 * T.s * view.zoom + 8);
+}
+// the menu for a mob: attack it
+function mobMenu(e, mob) {
+  const menu = $("menu"), r = viewEl.getBoundingClientRect();
+  menu.innerHTML = "";
+  const p = document.createElement("p"); p.className = "dim";
+  p.textContent = mob.name[0].toUpperCase() + mob.name.slice(1); menu.appendChild(p);
+  const add = (label, fn, cls) => { const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { menu.hidden = true; fn(); }; menu.appendChild(b); };
+  add("Attack (light)", () => order("attack", [String(mob.id), "light"]), "go");
+  add("Attack (heavy)", () => order("attack", [String(mob.id), "heavy"]), "stop");
+  add("Close", () => {});
+  menu.hidden = false;
+  const left = Math.min(e.clientX - r.left + 8, r.width - menu.offsetWidth - 4), top = Math.min(e.clientY - r.top + 8, r.height - menu.offsetHeight - 4);
+  menu.style.left = Math.max(4, left) + "px"; menu.style.top = Math.max(4, top) + "px";
+}
+// the menu for a block: walk there, mine it... (gap: how far beside the click it opens, to keep the block in sight)
+function blockMenu(e, wx, wy, wz, id, gap) {
+  const menu = $("menu"), r = viewEl.getBoundingClientRect();
+  const name = BLOCKNAMES[id] || (id === 0 ? "air" : CLEAR[id] ? "ground" : "block");
   selected = { x: wx, y: wy, z: wz };   // outlined while its menu is open
   menu.innerHTML = "";
   const p = document.createElement("p"); p.className = "dim"; p.textContent = `${name} at ${wx} ${wy} ${wz}`; menu.appendChild(p);
@@ -1854,17 +1891,246 @@ function clickMap(e) {
   add("Close", () => {});
   menu.hidden = false;
   // beside the block, not over it (it stays outlined while the menu is open): right of it, or left if there's no room
-  const gap = 2 * T.s * view.zoom + 8, cx = e.clientX - r.left, cy = e.clientY - r.top;
+  const cx = e.clientX - r.left, cy = e.clientY - r.top;
   const left = cx + gap + menu.offsetWidth <= r.width - 4 ? cx + gap : cx - gap - menu.offsetWidth;
   const top = Math.min(cy - menu.offsetHeight / 3, r.height - menu.offsetHeight - 4);
   menu.style.left = Math.max(4, left) + "px"; menu.style.top = Math.max(4, top) + "px";
 }
+
+
+// ---------------------------------------------------------------- side view
+// A cross-section like Terraria's: one vertical slice of the world through the bot, seen from the side, with the
+// rock under it, so digging down is pointing at the block you want. Behind open cells the next block back shows as
+// a dim back wall. Unexplored rock stays dark (the server doesn't say what's in it).
+const sideCv = $("sideCv"), sg = sideCv.getContext("2d");
+let sideCam = null;
+// the four ways of looking: h runs left to right on screen, d is the depth (the slice is one value of d)
+const ORIENT = [{ h: "x", hs: 1, d: "z", ds: 1 }, { h: "z", hs: -1, d: "x", ds: 1 }, { h: "x", hs: -1, d: "z", ds: -1 }, { h: "z", hs: 1, d: "x", ds: -1 }];
+const orient = () => ORIENT[view.k & 3];
+const cellPx = () => 4 + 4 * view.zoom;
+const toCell = (o, v) => o.hs === 1 ? v : -v - 1;           // world block coordinate along h -> screen column
+function sliceD() { const o = orient(); return Math.floor(S ? S[o.d] : 0) + (view.sliceOff || 0); }
+function cellWorld(H, Y, D) { const o = orient(), w = { y: Y }; w[o.h] = toCell(o, H); w[o.d] = D; return w; }
+function areaIdx(x, y, z) {
+  const a = A; if (!a) return -1;
+  const lx = x - a.x0, ly = y - a.y0, lz = z - a.z0;
+  return lx < 0 || ly < 0 || lz < 0 || lx >= a.sx || ly >= a.sy || lz >= a.sz ? -1 : (ly * a.sz + lz) * a.sx + lx;
+}
+const sideTiles = new Map();
+function sideTile(id, meta) {   // the block's side, 16 x 16
+  const k = id + ":" + (id === 35 || id === 17 ? meta : 0);
+  if (!sideTiles.has(k)) {
+    const c = document.createElement("canvas"); c.width = c.height = 16;
+    const cg = c.getContext("2d"), img = cg.createImageData(16, 16), t = faceTex(id, meta, 1, 16);
+    t.forEach((p, i) => { img.data[i*4] = p[0]; img.data[i*4+1] = p[1]; img.data[i*4+2] = p[2]; img.data[i*4+3] = p[3] * 255; });
+    cg.putImageData(img, 0, 0); sideTiles.set(k, c);
+  }
+  return sideTiles.get(k);
+}
+function smallIcon(id, meta) { const k = id + ":" + meta; if (!iconCache.has(k)) iconCache.set(k, iconCanvas(id, meta)); return iconCache.get(k); }
+
+function drawSide(dt) {
+  const vw = viewEl.clientWidth, vh = viewEl.clientHeight;
+  if (sideCv.width !== vw || sideCv.height !== vh) { sideCv.width = vw; sideCv.height = vh; }
+  if (!A || !S) return;
+  const o = orient(), D = sliceD(), c = cellPx();
+  const me = S.out && S.hp > 0 ? lerpEntity(0, "me", S) : null;
+  if (me && (view.follow || !sideCam) && !(drag && drag.rect)) {   // (held still while you mark a rectangle)
+    const want = { h: me[o.h] * o.hs, y: me.y - 4 };   // a little below the bot: what you dig into matters more than sky
+    if (!sideCam || Math.abs(sideCam.h - want.h) + Math.abs(sideCam.y - want.y) > 100) sideCam = want;
+    else { const f = 1 - Math.exp(-dt * 12); sideCam.h += (want.h - sideCam.h) * f; sideCam.y += (want.y - sideCam.y) * f; }
+  }
+  if (!sideCam) sideCam = { h: S[o.h] * o.hs, y: S.y - 4 };
+  cam = { y: sideCam.y }; cam[o.h] = sideCam.h * o.hs; cam[o.d] = D + 0.5;   // (so the area loads around what you see)
+  const L = sky(worldTime(), A.dim), bg = L.bg.map(Math.round);
+  const sx = H => Math.round(vw / 2 + (H - sideCam.h) * c), sy = Y => Math.round(vh / 2 - (Y - sideCam.y) * c);
+  const lightOf = i => { if (i < 0) return 0.15; const l = A.light[i]; return Math.max(BRIGHT[Math.max(0, (l >> 4) - L.subtract)], BRIGHT[l & 15]); };
+  sg.imageSmoothingEnabled = false;
+  sg.fillStyle = css(bg); sg.fillRect(0, 0, vw, vh);
+  const h0 = Math.floor(sideCam.h - vw / 2 / c) - 1, h1 = Math.ceil(sideCam.h + vw / 2 / c) + 1;
+  const y0 = Math.floor(sideCam.y - vh / 2 / c) - 1, y1 = Math.ceil(sideCam.y + vh / 2 / c) + 1;
+  const shade = (X, Yp, w, h, b) => { if (b < 0.99) { sg.fillStyle = `rgba(0,0,0,${(1 - b).toFixed(2)})`; sg.fillRect(X, Yp, w, h); } };
+  for (let Y = y0; Y <= y1; Y++) for (let H = h0; H <= h1; H++) {
+    const w = cellWorld(H, Y, D), i = areaIdx(w.x, Y, w.z);
+    if (i < 0) continue;
+    const id = A.ids[i], X = sx(H), Yp = sy(Y + 1), cw = sx(H + 1) - X, ch = sy(Y) - Yp;
+    if (id === 254) continue;
+    if (id === 255) {   // unexplored rock: dark, with a faint grid so you can point at one block
+      const k = (H + Y) & 1 ? 1.12 : 0.92;
+      sg.fillStyle = css([34 * k, 31 * k, 40 * k]); sg.fillRect(X, Yp, cw, ch);
+      continue;
+    }
+    if (CLEAR[id] || id === 18 || id === 20 || WATER.has(id)) {   // open: the back wall (or the sky)
+      const here = lightOf(i);
+      for (let k = 1; k <= 8; k++) {
+        const bw = cellWorld(H, Y, D + o.ds * k), j = areaIdx(bw.x, Y, bw.z);
+        if (j < 0) break;
+        const bid = A.ids[j];
+        if (bid === 255 || bid === 254) { sg.fillStyle = css([22, 20, 26]); sg.fillRect(X, Yp, cw, ch); shade(X, Yp, cw, ch, 0.4 + here * 0.6); break; }
+        if (!CLEAR[bid] && !WATER.has(bid)) { sg.drawImage(sideTile(bid, A.meta[j]), X, Yp, cw, ch); shade(X, Yp, cw, ch, here * 0.5); break; }
+        if (k === 8 && (A.light[i] >> 4) < 12) { sg.fillStyle = css([22, 20, 26]); sg.fillRect(X, Yp, cw, ch); shade(X, Yp, cw, ch, 0.4 + here * 0.6); }
+      }
+    }
+    if (id === 0) continue;
+    if (WATER.has(id)) { sg.fillStyle = "rgba(40,90,210,0.55)"; sg.fillRect(X, Yp, cw, ch); continue; }
+    if (SMALL.has(id)) { sg.drawImage(smallIcon(id, A.meta[i]), X, Yp, cw, ch); continue; }
+    sg.drawImage(sideTile(id, A.meta[i]), X, Yp, cw, ch);
+    if (LAVA.has(id) || id === 89) continue;   // they glow
+    let b = 0.15;   // a solid block is lit by the open cells around it
+    for (const [dh, dy, dd] of [[0, 0, -o.ds], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]]) {
+      const nw = cellWorld(H + dh, Y + dy, D + dd), j = areaIdx(nw.x, nw.y, nw.z);
+      if (j >= 0 && (CLEAR[A.ids[j]] || WATER.has(A.ids[j]))) b = Math.max(b, lightOf(j));
+    }
+    shade(X, Yp, cw, ch, b);
+  }
+  // the plan in this slice: see-through blocks still to build, red ones to take away
+  for (const p of plan.values()) {
+    if (p[o.d] !== D) continue;
+    const H = toCell(o, p[o.h]), X = sx(H), Yp = sy(p.y + 1), cw = sx(H + 1) - X;
+    if (p.id === 0) { sg.fillStyle = "rgba(255,70,50,0.45)"; sg.fillRect(X, Yp, cw, cw); sg.strokeStyle = "rgba(255,90,60,0.9)"; sg.lineWidth = 2; sg.strokeRect(X + 1, Yp + 1, cw - 2, cw - 2); continue; }
+    const i = areaIdx(p.x, p.y, p.z);
+    if (i >= 0 && A.ids[i] === p.id) continue;   // built
+    sg.globalAlpha = 0.55; sg.drawImage(SMALL.has(p.id) ? smallIcon(p.id, p.m || 0) : sideTile(p.id, p.m || 0), X, Yp, cw, cw); sg.globalAlpha = 1;
+    sg.fillStyle = "rgba(90,170,255,0.25)"; sg.fillRect(X, Yp, cw, cw);
+    sg.strokeStyle = "rgba(190,225,255,0.9)"; sg.lineWidth = 1; sg.strokeRect(X + 0.5, Yp + 0.5, cw - 1, cw - 1);
+  }
+  // the path ahead, and the block being dug
+  if (S.out) for (const p of S.path || []) if (p[o.d] === D) {
+    const H = toCell(o, p[o.h]); sg.fillStyle = "#ffe65a"; sg.fillRect(sx(H) + c / 2 - 2, sy(p.y) - 4, 4, 4);
+  }
+  if (S.out && S.dig && S.dig[o.d] === D) {
+    const H = toCell(o, S.dig[o.h]), X = sx(H), Yp = sy(S.dig.y + 1), n = Math.round(S.dig.progress * 40), q = c / 8;
+    sg.fillStyle = "rgba(20,16,14,0.85)";
+    for (let k = 0; k < n; k++) sg.fillRect(X + Math.floor(hash(k, 1, 2, 3) * 8) * q, Yp + Math.floor(hash(k, 4, 5, 6) * 8) * q, Math.ceil(q), Math.ceil(q));
+  }
+  // things and people near the slice
+  const px = Math.max(2, Math.round(c / 3));
+  const sprite = (sp, p, walk, alpha) => {
+    const rows = sp.rows.slice();
+    if (walk && Math.floor(animT * 6) % 2) rows[rows.length - 1] = rows[rows.length - 1].split("").reverse().join("");
+    const left = Math.round(vw / 2 + (p[o.h] * o.hs - sideCam.h) * c - sp.w * px / 2), top = Math.round(vh / 2 - (p.y - sideCam.y) * c) - rows.length * px;
+    const i = areaIdx(Math.floor(p.x), Math.floor(p.y + 0.5), Math.floor(p.z)), b = Math.max(0.45, lightOf(i));
+    sg.globalAlpha = alpha;
+    rows.forEach((row, ry) => [...row].forEach((ch, rx) => {
+      if (ch === " " || !sp.c[ch]) return;
+      const col = ch === sp.glow ? sp.c[ch] : sp.c[ch].map(v => v * b);
+      sg.fillStyle = css(col); sg.fillRect(left + rx * px, top + ry * px, px, px);
+    }));
+    sg.globalAlpha = 1;
+    return { x: left + sp.w * px / 2, top };
+  };
+  const tags = [];
+  for (const e of S.entities || []) {
+    const p = lerpEntity(e.id, "e", e);
+    if (Math.abs(p[o.d] - (D + 0.5)) > 1.6) continue;
+    if (e.kind === "item") {
+      const col = e.item < 256 ? blockColour(e.item, 0) : ((ITEMS[e.item] || [[200, 200, 200]])[0]);
+      sg.fillStyle = css(col); sg.fillRect(Math.round(vw / 2 + (p[o.h] * o.hs - sideCam.h) * c - c / 6), Math.round(vh / 2 - (p.y + 0.3 - sideCam.y) * c), Math.ceil(c / 3), Math.ceil(c / 3));
+      continue;
+    }
+    const name = e.kind === "mob" ? (SPR[e.name] ? e.name : "mob") : e.kind === "bot" ? "other" : "player";
+    const at = sprite(e.skin ? skinSprite(e.skin, e.kind === "bot") : SPR[name] || SPR.mob, p, true, 1);
+    if (e.kind === "player" || e.kind === "bot") tags.push([e.name, at.x, at.top - 4, false]);
+  }
+  if (me) {
+    const at = sprite(S.skin ? skinSprite(S.skin, true) : SPR.bot, me, S.anim === "walk", Math.abs(me[o.d] - (D + 0.5)) > 1.6 ? 0.35 : 1);
+    tags.unshift([S.name, at.x, at.top - 4, true]);
+  }
+  // what the pointer is on, what's selected, what a build click would do
+  const outline = (w, col, fill) => {
+    const H = toCell(o, w[o.h]), X = sx(H), Yp = sy(w.y + 1), cw = sx(H + 1) - X;
+    if (fill) { sg.fillStyle = fill; sg.fillRect(X, Yp, cw, cw); }
+    sg.strokeStyle = col; sg.lineWidth = 2; sg.strokeRect(X + 1, Yp + 1, cw - 2, cw - 2);
+  };
+  if (buildMode && hover) for (const cell of hover.cells || [hover]) outline(cell, hover.erase || hover.remove ? "#ff5a3c" : "#ffdc50", hover.erase || hover.remove ? "rgba(255,80,60,0.3)" : "rgba(255,220,80,0.3)");
+  const outlined = !$("menu").hidden && selected ? selected : !buildMode && !drag ? pointed : null;
+  if (outlined && outlined[o.d] === D) outline(outlined, outlined === selected ? "#ffdc50" : "rgba(255,255,255,0.85)", outlined === selected ? "rgba(255,220,80,0.2)" : "rgba(255,255,255,0.1)");
+  // name tags and what it's doing
+  while (tagsEl.children.length < tags.length) { const d = document.createElement("div"); d.className = "tag"; tagsEl.appendChild(d); }
+  while (tagsEl.children.length > tags.length) tagsEl.lastChild.remove();
+  tags.forEach(([name, x, y, mine], i) => {
+    const d = tagsEl.children[i];
+    if (d.textContent !== name) d.textContent = name;
+    d.classList.toggle("me", mine); d.style.left = x + "px"; d.style.top = y + "px";
+  });
+  const bub = $("bubble");
+  if (S.out && S.status) { bub.hidden = false; if (bub.textContent !== S.status) bub.textContent = S.status; } else bub.hidden = true;
+}
+// where the pointer is in the side view
+function sideCellAt(e) {
+  if (!sideCam || !A) return null;
+  const r = viewEl.getBoundingClientRect(), c = cellPx(), vw = viewEl.clientWidth, vh = viewEl.clientHeight;
+  const H = Math.floor((e.clientX - r.left - vw / 2) / c + sideCam.h), Y = Math.floor((vh / 2 - (e.clientY - r.top)) / c + sideCam.y);
+  const w = cellWorld(H, Y, sliceD());
+  return { H, Y, w, i: areaIdx(w.x, w.y, w.z) };
+}
+// what a build click on one cell does (the same rules as on the map)
+function cellAction(w, erase) {
+  const i = areaIdx(w.x, w.y, w.z);
+  if (i < 0) return null;
+  const id = A.ids[i], planned = plan.get(pkey(w.x, w.y, w.z));
+  if (erase) {
+    if (planned) return { x: w.x, y: w.y, z: w.z, erase: true };
+    if (id === 0 || id === 254 || id === 7 || CLEAR[id] && !SMALL.has(id)) return null;
+    return { x: w.x, y: w.y, z: w.z, remove: true };
+  }
+  if (!heldBlock() || !(id === 0 || SMALL.has(id) || WATER.has(id))) return null;
+  return { x: w.x, y: w.y, z: w.z };
+}
+function sideTarget(cell, erase) {
+  if (!cell) return null;
+  const t = cellAction(cell.w, erase);
+  if (t && !erase && buildTool === "fill") {   // and everything open under it
+    t.cells = [{ x: t.x, y: t.y, z: t.z }];
+    for (let y = t.y - 1; y >= 1 && t.cells.length < 32; y--) {
+      const c = cellAction({ x: t.x, y, z: t.z }, false);
+      if (!c) break;
+      t.cells.push(c);
+    }
+  }
+  return t;
+}
+function sideRect(start, end, erase) {   // every cell of the rectangle between two cells of the slice
+  const cells = [];
+  for (let Y = Math.min(start.Y, end.Y); Y <= Math.max(start.Y, end.Y); Y++)
+    for (let H = Math.min(start.H, end.H); H <= Math.max(start.H, end.H) && cells.length < 1024; H++) {
+      const t = cellAction(cellWorld(H, Y, sliceD()), erase);
+      if (t) cells.push(t);
+    }
+  return cells;
+}
+function sideClick(e) {
+  const menu = $("menu");
+  menu.hidden = true;
+  const cell = sideCellAt(e);
+  if (!cell || cell.i < 0) return;
+  if (buildMode) { applyTarget(sideTarget(cell, e.button === 2 || buildTool === "erase")); return; }
+  if (!S.out) return;
+  const o = orient(), c = cellPx(), r = viewEl.getBoundingClientRect();
+  const mob = (S.entities || []).filter(m => m.kind === "mob").map(m => {
+    const p = lerpEntity(m.id, "e", m), dx = (p[o.h] * o.hs - sideCam.h) * c + viewEl.clientWidth / 2 - (e.clientX - r.left);
+    const dy = viewEl.clientHeight / 2 - (p.y + 0.8 - sideCam.y) * c - (e.clientY - r.top);
+    return { m, d: Math.hypot(dx, dy), near: Math.abs(p[o.d] - (sliceD() + 0.5)) < 1.6 };
+  }).filter(x => x.near && x.d < c).sort((a, b) => a.d - b.d)[0];
+  if (mob) { mobMenu(e, mob.m); return; }
+  blockMenu(e, cell.w.x, cell.w.y, cell.w.z, A.ids[cell.i], c / 2 + 8);
+}
+function setSide(on) {
+  view.side = on;
+  $("sideBtn").setAttribute("aria-pressed", on);
+  cv.hidden = on; sideCv.hidden = !on;
+  sideCam = null; hover = null; pointed = null; $("menu").hidden = true;
+  if (!on) { T = null; terrainDirty = true; urgentRaster = true; }
+  showCut(); saveView();
+}
+$("sideBtn").onclick = () => setSide(!view.side);
 
 // ---------------------------------------------------------------- go
 let pollGen = 0;
 function start() {
   $("login").hidden = true; $("app").hidden = false;
   showCut(); showDetail();
+  if (view.side) setSide(true);
   const gen = ++pollGen;          // signing in again stops the old loop
   // every 250 ms while the bot is on the move (so it glides instead of jumping), every second otherwise
   const loop = async () => {
