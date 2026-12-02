@@ -112,7 +112,11 @@ func (w *World) buildChunkNBT(ch *Chunk, cx, cz, dim int32, ents []*mcregion.Com
 	level.Int("xPos", cx)
 	level.Int("zPos", cz)
 	level.Long("LastUpdate", tick)
-	level.Byte("TerrainPopulated", 1)
+	populated := byte(1)
+	if ch.Unpopulated {
+		populated = 0
+	}
+	level.Byte("TerrainPopulated", populated)
 	level.ByteArray("Blocks", blocks)
 	level.ByteArray("Data", data)
 	light := lightBufPool.Get().(*[chunkNibbleCount]byte)
@@ -370,6 +374,9 @@ func (w *World) readChunkFromNBT(lvl *mcregion.Tag, cx, cz, dim int32) (*Chunk, 
 	}
 	c.setData(blocks, data)
 	c.computeHeight()
+	if tp := lvl.Get("TerrainPopulated"); tp != nil && tp.ByteVal == 0 {
+		c.Unpopulated = true // (beta terrain still to be decorated)
+	}
 	sky, blk := lvl.Get("SkyLight"), lvl.Get("BlockLight")
 	if sky != nil && blk != nil && len(sky.ByteArr) == chunkNibbleCount && len(blk.ByteArr) == chunkNibbleCount {
 		c.skyLight.load(sky.ByteArr)
