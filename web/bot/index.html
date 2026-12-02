@@ -83,7 +83,7 @@
          background: rgba(0,0,0,.45); padding: 0 calc(2 * var(--u)) var(--u); text-shadow: var(--u) var(--u) 0 var(--shadow); }
   .tag.me { color: var(--gold); }
   #buildBar { display: grid; gap: calc(3 * var(--u)); }
-  #palette { display: flex; flex-wrap: wrap; gap: calc(2 * var(--u)); }
+  #hotbar { display: flex; flex-wrap: wrap; gap: calc(2 * var(--u)); }
   .pal { position: relative; width: calc(20 * var(--u)); height: calc(20 * var(--u)); padding: calc(2 * var(--u)); cursor: pointer;
          background: var(--slot); border: var(--u) solid; border-color: var(--slot-lo) var(--slot-hi) var(--slot-hi) var(--slot-lo); }
   .pal canvas { width: 100%; height: 100%; image-rendering: pixelated; display: block; }
@@ -203,7 +203,8 @@
       <span class="dim" id="coords"></span>
     </div>
     <div id="buildBar" hidden>
-      <div id="palette"></div>
+      <div id="hotbar"></div>
+      <p class="dim" id="holding"></p>
       <div class="row">
         <button id="toolPlace" aria-pressed="true">Place</button>
         <button id="toolFill" aria-pressed="false" title="Fill a hole: the block you point at and everything empty under it">Fill</button>
@@ -285,7 +286,9 @@
     <section class="panel" id="craftPanel">
       <div class="bagHead"><h2>Craft</h2><button id="craftAll" aria-pressed="false">Show all</button></div>
       <div id="recipes"></div>
-      <p class="dim" id="craftHint">Tools, chests and the like need a crafting table nearby: it walks to one (or puts its own down).</p>
+      <p class="dim" id="craftHint">Tools, chests and the like need a crafting table nearby: it walks to one (or puts its own down, and picks it up after).</p>
+      <h2 id="smeltHead" hidden>Smelt</h2>
+      <div id="smelts"></div>
     </section>
 
     <section class="panel" id="homePanel" hidden>
@@ -643,7 +646,9 @@ function slotDiv(it, onclick) {
 }
 // ---- building: draw a plan on the map (ghost blocks), then tell the bot to build it with what's in its bag
 let plan = new Map(), planVer = -1, planDirty = false, planTimer = null, planLoading = false;
-let buildMode = false, buildTool = "place", buildBlock = 5, paletteKey = "";
+let buildMode = false, buildTool = "place", hotbarKey = "";
+// what a click plans: the block in the bot's hand, so you build from its hotbar
+function heldBlock() { const it = S.out && S.items.find(x => x.slot === S.held); return it && it.place ? it : null; }
 const pkey = (x, y, z) => x + "," + y + "," + z;
 async function loadPlan() {
   if (planLoading) return;
@@ -651,7 +656,7 @@ async function loadPlan() {
   try {
     const r = await api("plan");
     if (!planDirty) {
-      plan = new Map(r.blocks.map(b => [pkey(b[0], b[1], b[2]), { x: b[0], y: b[1], z: b[2], id: b[3] }]));
+      plan = new Map(r.blocks.map(b => [pkey(b[0], b[1], b[2]), { x: b[0], y: b[1], z: b[2], id: b[3], m: b[4] || 0 }]));
       planVer = r.ver; urgentRaster = true; terrainDirty = true;
     }
   } catch (e) {}
@@ -661,7 +666,7 @@ function savePlanSoon() {   // edits draw at once; the plan goes to the server a
   planDirty = true;
   clearTimeout(planTimer);
   planTimer = setTimeout(async () => {
-    try { const r = await api("plan", { blocks: [...plan.values()].map(b => [b.x, b.y, b.z, b.id]) }); planVer = r.ver; planDirty = false; }
+    try { const r = await api("plan", { blocks: [...plan.values()].map(b => [b.x, b.y, b.z, b.id, b.m || 0]) }); planVer = r.ver; planDirty = false; }
     catch (e) { say(e.message, true); }
   }, 600);
 }
@@ -687,19 +692,27 @@ function showBuild() {
   const B = S.build;
   if (!B) return;
   if (B.ver !== planVer && !planDirty) loadPlan();
-  const key = JSON.stringify([B.palette, buildBlock]);
-  if (key !== paletteKey) {
-    paletteKey = key;
-    const pal = $("palette"); pal.innerHTML = "";
-    for (const it of B.palette) {
-      const d = document.createElement("div");
-      d.className = "pal" + (it.id === buildBlock ? " sel" : "") + (it.slot ? "" : " none");
-      d.title = `${it.name} (${it.slot} in the bag)`;
-      d.appendChild(icon(it.id, 0));
-      if (it.slot) { const b = document.createElement("b"); b.textContent = it.slot; d.appendChild(b); }
-      d.onclick = () => { buildBlock = it.id; paletteKey = ""; setTool("place"); showBuild(); };
-      pal.appendChild(d);
+  // its hotbar: click a slot and it holds that; what it holds is what you plan
+  const bar = S.items.filter(it => it.slot >= 36), key = JSON.stringify([bar, S.held, S.out]);
+  if (key !== hotbarKey) {
+    hotbarKey = key;
+    const hb = $("hotbar"); hb.innerHTML = "";
+    for (let i = 36; i <= 44; i++) {
+      const it = bar.find(x => x.slot === i), d = document.createElement("div");
+      d.className = "pal" + (i === S.held ? " sel" : "") + (it && !it.place ? " none" : "");
+      if (it) {
+        d.title = it.name + (it.place ? "" : " (not a block it can put down)");
+        d.appendChild(icon(it.id, it.meta));
+        if (it.count > 1) { const b = document.createElement("b"); b.textContent = it.count; d.appendChild(b); }
+      }
+      if (S.out) d.onclick = () => { if (i !== S.held) order("hold", [String(i)]); if (buildTool === "erase") setTool("place"); };
+      hb.appendChild(d);
     }
+    const held = S.out && S.items.find(x => x.slot === S.held), hb2 = heldBlock();
+    $("holding").textContent = !S.out ? "Send it out to build."
+      : hb2 ? `Planning ${hb2.name} (it has ${S.items.filter(x => x.id === hb2.id).reduce((a, x) => a + x.count, 0)}).`
+      : held ? `It's holding ${held.name}, which isn't a block: pick one in its hotbar (or Hold one from the bag).`
+      : "Its hand is empty: pick a block in its hotbar (or Hold one from the bag).";
   }
   const needs = (B.needs || []).map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : " ✓")).join(", ");
   $("buildInfo").textContent = plan.size
@@ -714,6 +727,7 @@ function buildTarget(mx, my, erase) {
   if (p < 0) return null;
   const a = T.area, isGhost = (p & GHOST) !== 0, idx = p & (GHOST - 1);
   const x = idx % a.sx + a.x0, z = Math.floor(idx / a.sx) % a.sz + a.z0, y = Math.floor(idx / (a.sx * a.sz)) + a.y0;
+  if (!erase && !heldBlock()) return null;   // nothing in its hand to plan
   if (erase) {
     if (isGhost || (plan.get(pkey(x, y, z)) || {}).id === 0) return { x, y, z, erase: true };   // unplan it
     const id = a.ids[idx];
@@ -750,9 +764,10 @@ function buildClick(mx, my, erase) {
   if (t.erase) plan.delete(pkey(t.x, t.y, t.z));
   else if (t.remove) plan.set(pkey(t.x, t.y, t.z), { x: t.x, y: t.y, z: t.z, id: 0 });
   else {
-    const cells = t.cells || [t];
+    const cells = t.cells || [t], hb = heldBlock();
+    if (!hb) return;
     if (plan.size + cells.length > 4096) { say("A plan can have at most 4096 blocks", true); return; }
-    for (const c of cells) plan.set(pkey(c.x, c.y, c.z), { x: c.x, y: c.y, z: c.z, id: buildBlock });
+    for (const c of cells) plan.set(pkey(c.x, c.y, c.z), { x: c.x, y: c.y, z: c.z, id: hb.id, m: hb.meta & 15 });
   }
   urgentRaster = true; terrainDirty = true;
   savePlanSoon(); showBuild();
@@ -764,7 +779,7 @@ $("craftAll").onclick = () => { craftAll = !craftAll; $("craftAll").setAttribute
 function showCraft() {
   const list = (S.recipes || []).slice().sort((a, b) => (b.can > 0) - (a.can > 0) || a.name.localeCompare(b.name));
   const shown = craftAll ? list : list.filter(r => r.can > 0);
-  const key = JSON.stringify([shown, S.out]);
+  const key = JSON.stringify([shown, S.out, S.tableNear, S.furnaceNear, S.smelts]);
   if (key === craftKey) return;
   craftKey = key;
   const box = $("recipes"); box.innerHTML = "";
@@ -777,12 +792,35 @@ function showCraft() {
     const needs = r.needs.map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : "")).join(", ");
     t.innerHTML = `<span class="nm"></span><span class="needs"></span>`;
     t.querySelector(".nm").textContent = `${r.name}${r.count > 1 ? " x" + r.count : ""}${r.can > 1 ? "  · " + r.can + " times" : ""}`;
-    t.querySelector(".needs").textContent = needs + (r.table ? " · at a crafting table" : "");
+    t.querySelector(".needs").textContent = needs + (!r.table ? "" : S.tableNear ? " · at the crafting table nearby"
+      : S.items.some(x => x.id === 58) ? " · puts its crafting table down" : " · needs a crafting table (4 planks)");
     d.appendChild(t);
     const b = document.createElement("button"); b.textContent = "Craft"; b.className = "go"; b.disabled = !r.can;
     b.onclick = () => order("craft", [r.key, "1"]);
     b.oncontextmenu = e => { e.preventDefault(); order("craft", [r.key, String(r.can)]); };
     b.title = "Click: once. Right-click: as many as it can (" + r.can + ")";
+    d.appendChild(b);
+    box.appendChild(d);
+  }
+  showSmelt();
+}
+// smelting: what in its bag a furnace turns into something else
+function showSmelt() {
+  const list = S.out ? S.smelts || [] : [], box = $("smelts"); box.innerHTML = "";
+  $("smeltHead").hidden = !list.length;
+  const hasFurnace = S.furnaceNear || S.items.some(x => x.id === 61);
+  for (const sm of list) {
+    const d = document.createElement("div"); d.className = "recipe" + (sm.can && hasFurnace ? "" : " no");
+    d.appendChild(icon(sm.outId, 0));
+    const t = document.createElement("span");
+    t.innerHTML = `<span class="nm"></span><span class="needs"></span>`;
+    t.querySelector(".nm").textContent = `${sm.outName} from ${sm.count} ${sm.name}`;
+    t.querySelector(".needs").textContent = !sm.can ? "needs fuel: coal, logs, planks or sticks"
+      : (sm.can < sm.count ? `fuel for ${sm.can} · ` : "") + (S.furnaceNear ? "at the furnace nearby" : hasFurnace ? "puts its furnace down" : "needs a furnace (8 cobblestone)");
+    d.appendChild(t);
+    const b = document.createElement("button"); b.textContent = "Smelt"; b.className = "go"; b.disabled = !sm.can || !hasFurnace;
+    b.title = "10 seconds an item, like any furnace";
+    b.onclick = () => order("smelt", [String(sm.id), String(sm.can)]);
     d.appendChild(b);
     box.appendChild(d);
   }
@@ -1154,10 +1192,10 @@ function* rasterize(area, s, k, cut) {
   const key = new Int32Array(W * H).fill(-1), pick = new Int32Array(W * H).fill(-1);
   const ids = area.ids, light = area.light, metas = area.meta;
   // the plan's blocks in this area: drawn see-through where nothing's built yet
-  const ghosts = new Uint8Array(area.sx * area.sz * area.sy);
+  const ghosts = new Uint8Array(area.sx * area.sz * area.sy), ghostMeta = new Uint8Array(ghosts.length);
   for (const g of plan.values()) {
     const gx = g.x - area.x0, gy = g.y - area.y0, gz = g.z - area.z0;
-    if (gx >= 0 && gz >= 0 && gy >= 0 && gx < area.sx && gz < area.sz && gy < area.sy) ghosts[(gy * area.sz + gz) * area.sx + gx] = g.id || 255;   // 255: take it away
+    if (gx >= 0 && gz >= 0 && gy >= 0 && gx < area.sx && gz < area.sz && gy < area.sy) { const i = (gy * area.sz + gz) * area.sx + gx; ghosts[i] = g.id || 255; ghostMeta[i] = g.m || 0; }   // 255: take it away
   }
   const time = worldTime(area), L = sky(time, area.dim);
   // which area column is at view cell (u, v), for this rotation
@@ -1206,7 +1244,11 @@ function* rasterize(area, s, k, cut) {
         if (ghost && (id === 0 || SMALL.has(id) || WATER.has(id))) {   // a planned block not built yet
           const px = 2 * s * (u - v) + offX, py = s * (u + v) - 2 * s * y + offY;
           k_ = 2 * ((u + v) * (SY + 2) + y + 1);
-          const texs = [faceTex(ghost, 0, 0, TN), faceTex(ghost, 0, 1, TN), faceTex(ghost, 0, 1, TN)];
+          if (SMALL.has(ghost)) {   // a torch, a rail...: its sprite, tinted
+            smallSprite(ghost, px, py, idx | GHOST, (q, c, inf, p) => put(q, [c[0] * 0.7 + 60, c[1] * 0.7 + 110, c[2] * 0.7 + 170], infoOf(0, 0, 0, 0, GLOW), p, 0.85), W, s, 0);
+            continue;
+          }
+          const gm = ghostMeta[idx], texs = [faceTex(ghost, gm, 0, TN), faceTex(ghost, gm, 1, TN), faceTex(ghost, gm, 1, TN)];
           for (const [dx, dy, f, tx, ty] of CUBE) {
             const t = texs[f][ty * TN + tx], edge = dx === 0 || dx === 4 * s - 1 || (f === 0 && (dy === 0)) || dy === 4 * s - 1;
             const c = edge ? [190, 225, 255] : [t[0] * 0.8 + 90 * 0.2, t[1] * 0.8 + 170 * 0.2, t[2] * 0.8 + 255 * 0.2];

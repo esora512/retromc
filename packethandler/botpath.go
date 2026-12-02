@@ -429,11 +429,11 @@ func (b *Bot) step(w *level.World) bool {
 
 // ---------------------------------------------------------------- digging speed (Beta 1.7.3 numbers)
 
-var hardness = map[byte]float64{1: 1.5, 2: 0.6, 3: 0.5, 4: 2, 5: 2, 7: -1, 12: 0.5, 13: 0.6, 14: 3, 15: 3, 16: 3, 17: 2,
+var hardness = map[byte]float64{54: 2.5, 58: 2.5, 61: 3.5, 62: 3.5, 1: 1.5, 2: 0.6, 3: 0.5, 4: 2, 5: 2, 7: -1, 12: 0.5, 13: 0.6, 14: 3, 15: 3, 16: 3, 17: 2,
 	18: 0.2, 19: 0.6, 20: 0.3, 21: 3, 22: 3, 24: 0.8, 35: 0.8, 41: 3, 42: 5, 43: 2, 44: 2, 45: 2, 47: 1.5, 48: 2,
 	49: 10, 56: 3, 57: 5, 73: 3, 74: 3, 78: 0.1, 79: 0.5, 80: 0.2, 82: 0.6, 87: 0.4, 88: 0.5, 89: 0.3}
 
-var pickaxeBlocks = map[byte]bool{1: true, 4: true, 14: true, 15: true, 16: true, 21: true, 22: true, 24: true, 41: true,
+var pickaxeBlocks = map[byte]bool{61: true, 62: true, 1: true, 4: true, 14: true, 15: true, 16: true, 21: true, 22: true, 24: true, 41: true,
 	42: true, 43: true, 44: true, 48: true, 49: true, 56: true, 57: true, 73: true, 74: true, 79: true, 87: true}
 var shovelBlocks = map[byte]bool{2: true, 3: true, 12: true, 13: true, 60: true, 78: true, 80: true, 82: true, 88: true}
 var axeBlocks = map[byte]bool{5: true, 17: true, 47: true, 54: true, 58: true}

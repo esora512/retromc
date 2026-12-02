@@ -21,21 +21,23 @@ type PlanBlock struct {
 	Y  int32 `json:"y"`
 	Z  int32 `json:"z"`
 	Id byte  `json:"id"`
+	M  byte  `json:"m,omitempty"` // its kind (wool colour, wood type...): which stack to take it from
 }
 
 const botPlanMax = 4096  // blocks in a plan
 const botPlanReach = 112 // a plan stays this close to the bot
 
-// BotBuildable: the blocks a plan can have (full cubes, so they look right on the map and need no facing)
-var BotBuildable = []byte{4, 5, 1, 3, 17, 20, 45, 35, 24, 12, 13, 48, 47, 49, 82, 80, 87, 88, 89, 41, 42, 57}
+// botNoPlace: blocks a plan can't have: they hang on a wall, need special ground, or aren't something you hold
+var botNoPlace = map[byte]bool{7: true, 8: true, 9: true, 10: true, 11: true, 26: true, 31: true, 32: true, 34: true,
+	36: true, 51: true, 52: true, 55: true, 59: true, 60: true, 62: true, 63: true, 64: true, 65: true, 68: true, 71: true,
+	74: true, 75: true, 77: true, 81: true, 83: true, 90: true, 92: true, 93: true, 94: true, 96: true}
 
-func buildable(id byte) bool {
-	for _, b := range BotBuildable {
-		if b == id {
-			return true
-		}
-	}
-	return false
+// buildable: a block item the bot can put down from its bag in a plan
+func buildable(id byte) bool { return id != 0 && id < 97 && !botNoPlace[id] }
+
+// sameBlock: what's in the world counts as the planned block (a lit furnace is still the furnace)
+func sameBlock(have, want byte) bool {
+	return have == want || want == 61 && have == 62 || want == 73 && have == 74
 }
 
 // replaceable: a block can go there (air, or something a placed block simply replaces)
@@ -85,7 +87,7 @@ func (b *Bot) planLeft(w *level.World) []PlanBlock {
 	for _, p := range b.Plan {
 		if w.IsLoaded(p.X, p.Z, b.PlanDim) {
 			id := w.GetBlock(p.X, byte(p.Y), p.Z, b.PlanDim).TypeId
-			if id == p.Id || p.Id == 0 && replaceable(id) && id != 8 && id != 9 { // built, or removed
+			if sameBlock(id, p.Id) || p.Id == 0 && replaceable(id) && id != 8 && id != 9 { // built, or removed
 				continue
 			}
 		}
@@ -119,17 +121,19 @@ func (b *Bot) placeBlock(w *level.World, t BlockPos, id int16, meta uint16) bool
 	if against == nil {
 		return false
 	}
-	// take it in hand
+	// take it in hand: the hotbar first, the right kind (colour, wood) if it has it
 	inv := pl.Inventory.Items
 	slot := -1
-	for i := inventory.HotbarStart; i <= inventory.HotbarEnd && slot < 0; i++ {
-		if inv[i].TypeId == id {
-			slot = i
+	for _, exact := range []bool{true, false} {
+		for i := inventory.HotbarStart; i <= inventory.HotbarEnd && slot < 0; i++ {
+			if inv[i].TypeId == id && (!exact || inv[i].Metadata == meta) {
+				slot = i
+			}
 		}
-	}
-	for i := inventory.MainInventoryStart; i < inventory.HotbarStart && slot < 0; i++ {
-		if inv[i].TypeId == id {
-			slot = i
+		for i := inventory.MainInventoryStart; i < inventory.HotbarStart && slot < 0; i++ {
+			if inv[i].TypeId == id && (!exact || inv[i].Metadata == meta) {
+				slot = i
+			}
 		}
 	}
 	if slot < 0 {
@@ -146,7 +150,7 @@ func (b *Bot) placeBlock(w *level.World, t BlockPos, id int16, meta uint16) bool
 	pl.MovementState.ArmSwing = true
 	handlePlaceBlockPacket(pl.Connection, packets.PlaceBlockPacket{X: against.X, Y: byte(against.Y), Z: against.Z, Face: face,
 		ItemId: held.TypeId, Amount: held.Count, Damage: int16(held.Metadata)}, w, pl)
-	return blockAt(w, t, dim).TypeId == byte(id)
+	return sameBlock(blockAt(w, t, dim).TypeId, byte(id))
 }
 
 // canReachToPlace: standing at feet, the bot can place at t (close enough, and not where it stands)
@@ -230,8 +234,12 @@ func (b *Bot) doBuild(w *level.World) {
 		b.setTask(BotTask{})
 	}
 	if len(left) == 0 {
-		b.event("Finished building (%d placed)", b.placed)
+		b.event("Finished building (%d placed or taken away)", b.placed)
 		b.setTask(BotTask{})
+		if hasRemovals(b.Plan) { // pick up what the removed blocks dropped
+			b.setTask(BotTask{Kind: "collect"})
+			b.collected = b.bagTotal()
+		}
 		return
 	}
 	f := b.feet()
@@ -312,7 +320,7 @@ func (b *Bot) doBuild(w *level.World) {
 		return
 	}
 	b.anim = "mine"
-	if b.placeBlock(w, t, int16(p.Id), 0) {
+	if b.placeBlock(w, t, int16(p.Id), uint16(p.M)) {
 		b.markBuilt(t)
 		b.placed++
 		b.Stats.Placed++
@@ -324,23 +332,15 @@ func (b *Bot) doBuild(w *level.World) {
 
 // what the page sees
 type BuildView struct {
-	Ver     int64         `json:"ver"`
-	Total   int           `json:"total"`
-	Left    int           `json:"left"`
-	Needs   []BotItemView `json:"needs"`  // per block kind: Count = still needed, Slot = in the bag
-	Remove  int           `json:"remove"` // blocks still to take away
-	Palette []BotItemView `json:"palette"`
+	Ver    int64         `json:"ver"`
+	Total  int           `json:"total"`
+	Left   int           `json:"left"`
+	Needs  []BotItemView `json:"needs"`  // per block kind: Count = still needed, Slot = in the bag
+	Remove int           `json:"remove"` // blocks still to take away
 }
 
 func (b *Bot) buildView(w *level.World) BuildView {
-	v := BuildView{Ver: b.planVer, Total: len(b.Plan), Needs: []BotItemView{}, Palette: []BotItemView{}}
-	for _, id := range BotBuildable {
-		have := 0
-		if b.pl != nil {
-			have = b.bagCount(int16(id))
-		}
-		v.Palette = append(v.Palette, BotItemView{Id: int16(id), Name: blockName(id), Slot: have})
-	}
+	v := BuildView{Ver: b.planVer, Total: len(b.Plan), Needs: []BotItemView{}}
 	if b.pl == nil || b.PlanDim != b.pl.Dimension {
 		return v
 	}
@@ -395,8 +395,8 @@ func (b *Bot) mayRemove(w *level.World, p BlockPos) string {
 		return "it can't pick up water or lava"
 	case blk.TypeId == 7:
 		return "bedrock can't be broken"
-	case interactive(blk.TypeId) || blk.TypeId == 52 || blk.TypeId == 63 || blk.TypeId == 68:
-		return "it leaves chests, furnaces, doors, signs and the like alone"
+	case (interactive(blk.TypeId) || blk.TypeId == 52 || blk.TypeId == 63 || blk.TypeId == 68) && !(b.builtSet()[p] && containerEmpty(w, p, dim)):
+		return "it leaves chests, furnaces, doors, signs and the like alone (unless it put them there and they're empty)"
 	case p.Y < 1 || p.Y > 126:
 		return "that's out of reach"
 	case w.IsClaimed(p.X, p.Y, p.Z, dim):
@@ -439,6 +439,22 @@ func (b *Bot) pillarBlock() int16 {
 }
 
 func (b *Bot) pathOpts() pathOpts { return pathOpts{keep: b.keep, pillar: b.pillarBlock() != 0} }
+
+// containerEmpty: nothing would spill out of the block at p (true for anything that isn't a chest or furnace)
+func containerEmpty(w *level.World, p BlockPos, dim int32) bool {
+	var items []inventory.Item
+	if c := w.GetChest(p.X, p.Y, p.Z, dim); c != nil {
+		items = c.Items
+	} else if f := w.GetFurnace(p.X, p.Y, p.Z, dim); f != nil {
+		items = f.Items
+	}
+	for _, it := range items {
+		if it.TypeId > 0 && it.Count > 0 {
+			return false
+		}
+	}
+	return true
+}
 
 // reachToDig: standing at feet, the bot can mine t (close enough, not where it stands, and not its own floor over a drop)
 func reachToDig(w *level.World, feet, t BlockPos, dim int32) bool {
@@ -500,6 +516,17 @@ func (b *Bot) doDig(w *level.World) {
 			b.setTask(*resume)
 		}
 	}
+	if b.Task.Block == 1 { // mined: step onto the spot so what it dropped is picked up
+		b.Task.Done++
+		b.status = "Picking it up"
+		on := func(f BlockPos) bool { return f.X == t.X && f.Z == t.Z && f.Y-t.Y <= 1 && t.Y-f.Y <= 2 }
+		if b.Task.Done > 80 || on(b.feet()) && b.Task.Done > 15 {
+			finish()
+		} else if !on(b.feet()) && b.walkTo(w, on, t) == navFailed {
+			finish() // (it can't stand there: whatever fell stays)
+		}
+		return
+	}
 	if blockAt(w, t, b.pl.Dimension).TypeId == 0 {
 		finish()
 		return
@@ -520,8 +547,8 @@ func (b *Bot) doDig(w *level.World) {
 	}
 	if b.removeAt(w, t) {
 		b.event("Mined the %s at %d %d %d", name, t.X, t.Y, t.Z)
-		b.wait = 10 // let the drop land and be picked up
-		finish()
+		b.Task.Block, b.Task.Done = 1, 0
+		b.clearNav()
 	}
 }
 

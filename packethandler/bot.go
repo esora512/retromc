@@ -115,38 +115,41 @@ type Bot struct {
 	PlanDim     int32       `json:"planDim,omitempty"`
 	Held        int         `json:"held,omitempty"` // the hotbar slot (36-44) in its hand
 
-	pl        *player.Player
-	spawnIP   string
-	status    string
-	anim      string
-	path      []BlockPos
-	target    *BlockPos
-	bonus     []BlockPos // ores the bot uncovered next to it, mined on the way
-	dig       *botDig
-	lastBreak *botBreak
-	resume    *BotTask
-	failed    map[BlockPos]int
-	wait      int
-	deadFor   int
-	fall      float64
-	lastHP    int16
-	hurtLog   int64
-	noTarget  int
-	stepping  bool
-	stepFrom  BlockPos
-	blocked   int
-	toSpawn   bool  // the owner killed it to bring it back at the world spawn
-	planVer   int64 // the plan changes: the page fetches it again
-	built     map[BlockPos]bool
-	placed    int        // blocks placed by this build
-	fight     *botFight  // what its owner chose to do on its next turn in a fight
-	lastFight *Encounter // the fight that just ended, for the page
-	watchedAt time.Time  // when its owner's page last asked for it (they're watching: it waits for their choice)
-	hurtBy    string     // what hurt it last ("fell 25 blocks", "killed by a Zombie"), for the death message
-	hurtTick  int64
-	hop       *BlockPos // the next stop on a long trip
-	hopFails  int
-	deathSeen bool // a collect job has been to where it died
+	pl                     *player.Player
+	spawnIP                string
+	status                 string
+	anim                   string
+	path                   []BlockPos
+	target                 *BlockPos
+	bonus                  []BlockPos // ores the bot uncovered next to it, mined on the way
+	dig                    *botDig
+	lastBreak              *botBreak
+	resume                 *BotTask
+	failed                 map[BlockPos]int
+	wait                   int
+	deadFor                int
+	fall                   float64
+	lastHP                 int16
+	hurtLog                int64
+	noTarget               int
+	stepping               bool
+	stepFrom               BlockPos
+	ownStation             *BlockPos // a crafting table or furnace it put down for the job at hand (it takes it back after)
+	stationsAt             int64     // when it last looked for a crafting table and furnace nearby (for the page)
+	tableNear, furnaceNear bool
+	blocked                int
+	toSpawn                bool  // the owner killed it to bring it back at the world spawn
+	planVer                int64 // the plan changes: the page fetches it again
+	built                  map[BlockPos]bool
+	placed                 int        // blocks placed by this build
+	fight                  *botFight  // what its owner chose to do on its next turn in a fight
+	lastFight              *Encounter // the fight that just ended, for the page
+	watchedAt              time.Time  // when its owner's page last asked for it (they're watching: it waits for their choice)
+	hurtBy                 string     // what hurt it last ("fell 25 blocks", "killed by a Zombie"), for the death message
+	hurtTick               int64
+	hop                    *BlockPos // the next stop on a long trip
+	hopFails               int
+	deathSeen              bool // a collect job has been to where it died
 
 	collected  int // bag total when a collect job started
 	nearby     []BotNearby
@@ -597,6 +600,8 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		b.doDig(w)
 	case "build":
 		b.doBuild(w)
+	case "smelt":
+		b.doSmelt(w)
 	}
 }
 

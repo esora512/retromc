@@ -230,6 +230,21 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 			}
 		}
 		return b.Craft(w, args[0], times)
+	case "smelt":
+		if len(args) == 0 {
+			return "", fmt.Errorf("smelt what? (an item id)")
+		}
+		id, err := strconv.Atoi(args[0])
+		if err != nil {
+			return "", fmt.Errorf("smelt what? (an item id)")
+		}
+		n := 64
+		if len(args) > 1 {
+			if k, err := strconv.Atoi(args[1]); err == nil && k > 0 {
+				n = k
+			}
+		}
+		return b.Smelt(w, int16(id), n)
 	case "flee":
 		return b.fightOrder(w, "fight", []string{"flee"})
 	case "kill", "respawn":
@@ -323,7 +338,8 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		}
 		home := BlockPos{c[0], c[1], c[2]}
 		owner, claimed := w.ClaimOwner(c[0], c[1], c[2], b.pl.Dimension)
-		b.Home, b.HomeDim, b.HomeTrusted = &home, b.pl.Dimension, claimed && owner == b.Owner
+		// it may take from it too if the chest is in your claim, or the bot put it there itself
+		b.Home, b.HomeDim, b.HomeTrusted = &home, b.pl.Dimension, claimed && owner == b.Owner || b.builtSet()[home]
 		b.event("New home chest at %d %d %d", home.X, home.Y, home.Z)
 		if !b.HomeTrusted {
 			return "Home set. It unloads there; to let it take things out, set it in game with /bot home next to the chest", nil
@@ -452,6 +468,7 @@ type BotItemView struct {
 	Count  byte   `json:"count"`
 	Name   string `json:"name"`
 	MaxDur int    `json:"maxDur,omitempty"`
+	Place  bool   `json:"place,omitempty"` // a block it can put down in a plan
 }
 
 type BotView struct {
@@ -489,6 +506,9 @@ type BotView struct {
 	Online      []string      `json:"online"`
 	Combat      *CombatView   `json:"combat,omitempty"`
 	Recipes     []RecipeView  `json:"recipes"`
+	Smelts      []SmeltView   `json:"smelts"`
+	TableNear   bool          `json:"tableNear"`   // a crafting table within reach of a walk
+	FurnaceNear bool          `json:"furnaceNear"` // a furnace within reach of a walk
 	Build       BuildView     `json:"build"`
 	BotsOff     bool          `json:"botsOff,omitempty"` // an admin switched bots off
 	Skin        []string      `json:"skin,omitempty"`
@@ -530,6 +550,15 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 	v.Manual, v.HomeTrusted, v.BotsOff = b.Manual, b.HomeTrusted, Bots.off
 	v.Combat = b.combatView()
 	v.Recipes = b.recipeViews()
+	v.Smelts = b.smeltViews()
+	if b.pl != nil {
+		if b.stationsAt == 0 || Bots.tick-b.stationsAt > 40 { // (a look around every 2 seconds is plenty)
+			b.stationsAt = Bots.tick
+			_, b.tableNear = b.nearTable(w, 24)
+			_, b.furnaceNear = b.nearBlock(w, 24, nil, 61, 62)
+		}
+		v.TableNear, v.FurnaceNear = b.tableNear, b.furnaceNear
+	}
 	v.Build = b.buildView(w)
 	v.Chat, v.Online = append([]ChatLine{}, Bots.chat...), online(w)
 	if chest := b.homeChest(w); chest != nil {
@@ -588,6 +617,7 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 			continue
 		}
 		iv := BotItemView{Slot: i, Id: it.TypeId, Meta: it.Metadata, Count: it.Count, Name: itemName(it.TypeId, it.Metadata)}
+		iv.Place = it.TypeId > 0 && it.TypeId < 256 && buildable(byte(it.TypeId))
 		if kind, _ := toolOf(it.TypeId); kind != "" {
 			iv.MaxDur = int(crafting.Durability(it.TypeId))
 		}

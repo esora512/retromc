@@ -278,9 +278,9 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 		}
 	}))
 
-	// the build plan: GET it, or POST {"blocks": [[x, y, z, id], ...]} to replace it
+	// the build plan: GET it, or POST {"blocks": [[x, y, z, id, kind], ...]} to replace it (kind may be left out)
 	mux.HandleFunc("/bot/api/plan", signed(120, func(w http.ResponseWriter, r *http.Request, token, ip string) {
-		var req struct{ Blocks [][4]int32 }
+		var req struct{ Blocks [][]int32 }
 		if r.Method == http.MethodPost {
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
 				fail(w, http.StatusBadRequest, "bad request")
@@ -301,8 +301,12 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 			if r.Method == http.MethodPost {
 				blocks := make([]packethandler.PlanBlock, 0, len(req.Blocks))
 				for _, q := range req.Blocks {
-					if q[3] >= 0 && q[3] < 256 {
-						blocks = append(blocks, packethandler.PlanBlock{X: q[0], Y: q[1], Z: q[2], Id: byte(q[3])})
+					if len(q) >= 4 && q[3] >= 0 && q[3] < 256 {
+						p := packethandler.PlanBlock{X: q[0], Y: q[1], Z: q[2], Id: byte(q[3])}
+						if len(q) > 4 && q[4] >= 0 && q[4] < 16 {
+							p.M = byte(q[4])
+						}
+						blocks = append(blocks, p)
 					}
 				}
 				if err := b.SetPlan(world, blocks); err != nil {
@@ -320,9 +324,9 @@ func registerBotWeb(mux *http.ServeMux, world *level.World) {
 		case res.err != "":
 			fail(w, http.StatusBadRequest, res.err)
 		default:
-			out := make([][4]int32, len(res.plan))
+			out := make([][5]int32, len(res.plan))
 			for i, p := range res.plan {
-				out[i] = [4]int32{p.X, p.Y, p.Z, int32(p.Id)}
+				out[i] = [5]int32{p.X, p.Y, p.Z, int32(p.Id), int32(p.M)}
 			}
 			reply(w, http.StatusOK, map[string]any{"ver": res.ver, "blocks": out})
 		}

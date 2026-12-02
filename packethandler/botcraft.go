@@ -248,20 +248,14 @@ func touchingOrNear(f, t BlockPos) bool {
 // doCraft: the task part of crafting at a table
 func (b *Bot) doCraft(w *level.World) {
 	r := recipeByKey(b.Task.Recipe)
-	finish := func() {
-		resume := b.resume
-		b.setTask(BotTask{})
-		if resume != nil {
-			b.setTask(*resume)
-		}
-	}
+	finish := func() { b.stationDone(w) }
 	if r == nil || b.canCraft(r) == 0 {
 		finish()
 		return
 	}
 	t, ok := b.nearTable(w, 24)
 	if !ok {
-		if b.bagCount(58) == 0 || !b.placeOwnTable(w) {
+		if b.bagCount(58) == 0 || !b.placeOwn(w, 58) {
 			b.event("Couldn't find or put down a crafting table")
 			finish()
 		}
@@ -309,17 +303,4 @@ func (b *Bot) recipeViews() []RecipeView {
 		out = append(out, v)
 	}
 	return out
-}
-
-// placeOwnTable: it carries a crafting table and there's none around: it puts it down next to itself
-func (b *Bot) placeOwnTable(w *level.World) bool {
-	f := b.feet()
-	for _, d := range [][2]int32{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-		p := f.add(d[0], 0, d[1])
-		if b.placeBlock(w, p, 58, 0) {
-			b.event("Put down its crafting table")
-			return true
-		}
-	}
-	return false
 }
