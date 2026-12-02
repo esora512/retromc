@@ -562,8 +562,22 @@ func (b *Bot) fightOrder(w *level.World, cmd string, args []string) (string, err
 		if !ok || m.HP <= 0 || m.Dimension != b.pl.Dimension {
 			return "", fmt.Errorf("there's nothing to attack there")
 		}
-		if distTo(b.pl, m) > fightRange {
-			return "", fmt.Errorf("that's too far away for it")
+		if d := distTo(b.pl, m); d > fightRange || b.Task.Kind == "hunt" && d > huntClose {
+			if d > 64 {
+				return "", fmt.Errorf("that's too far away, pick one within 64 blocks")
+			}
+			if kind != "light" && kind != "heavy" {
+				return "", fmt.Errorf("light or heavy")
+			}
+			if b.Task.Kind != "hunt" { // walk over first, then attack
+				resume := b.Task
+				b.setTask(BotTask{Kind: "hunt", Slot: int(target), Recipe: kind})
+				if resume.Kind == "mine" || resume.Kind == "build" {
+					b.resume = &resume
+				}
+				b.event("Going after the %s", mobName(m))
+			}
+			return "Going after it", nil
 		}
 		if other := combat.byMob[m.EntityId]; other != nil && other != e {
 			return "", fmt.Errorf("that %s is fighting %s", mobName(m), other.Player.Username)
@@ -594,6 +608,55 @@ func (b *Bot) fightOrder(w *level.World, cmd string, args []string) (string, err
 		return "On it", nil
 	}
 	return "It'll do that on its turn", nil
+}
+
+// huntClose: how close it walks up to a mob it was told to attack from further away
+const huntClose = 3.0
+
+// doHunt walks up to the mob it was told to attack, then starts the fight (the task part of attack <id> from afar)
+func (b *Bot) doHunt(w *level.World) {
+	id, kind := int32(b.Task.Slot), b.Task.Recipe
+	finish := func(why string, args ...any) {
+		if why != "" {
+			b.event(why, args...)
+		}
+		resume := b.resume
+		b.setTask(BotTask{})
+		if resume != nil {
+			b.setTask(*resume)
+		}
+	}
+	m, ok := w.Entities[id].(*entities.Mob)
+	if !ok || m.HP <= 0 || m.Dimension != b.pl.Dimension {
+		finish("What it went after is gone")
+		return
+	}
+	d := distTo(b.pl, m)
+	if d <= huntClose || combat.byPlayer[b.pl.GetEntityId()] != nil {
+		resume := b.resume
+		b.setTask(BotTask{})
+		if _, err := b.fightOrder(w, "attack", []string{fmt.Sprint(id), kind}); err != nil {
+			b.event("Couldn't attack the %s: %s", mobName(m), err)
+		}
+		b.resume = resume
+		return
+	}
+	if b.Task.Done++; d > 80 || b.Task.Done > 20*40 {
+		finish("The %s got away", mobName(m))
+		return
+	}
+	at := BlockPos{int32(math.Floor(m.X)), int32(math.Floor(m.Y + 0.01)), int32(math.Floor(m.Z))}
+	if abs32(at.X-b.Task.Goal.X)+abs32(at.Z-b.Task.Goal.Z)+abs32(at.Y-b.Task.Goal.Y) >= 2 && !b.stepping {
+		b.Task.Goal = at // it moved: a new way there
+		b.clearNav()
+	}
+	b.status = "Going after the " + mobName(m)
+	close := func(p BlockPos) bool {
+		return math.Hypot(float64(p.X)+0.5-m.X, float64(p.Z)+0.5-m.Z) <= huntClose-0.5 && math.Abs(float64(p.Y)-m.Y) <= 2
+	}
+	if b.walkTo(w, close, at) == navFailed {
+		finish("Couldn't get to the %s", mobName(m))
+	}
 }
 
 // ---------------------------------------------------------------- PvP is off

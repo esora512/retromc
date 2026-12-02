@@ -600,6 +600,8 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		b.doDig(w)
 	case "place":
 		b.doPlace(w)
+	case "hunt":
+		b.doHunt(w)
 	case "build":
 		b.doBuild(w)
 	case "smelt":

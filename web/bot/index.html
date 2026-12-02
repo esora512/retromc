@@ -1502,6 +1502,12 @@ function skinSprite(skin, hat) {
   return skinSprites.get(key);
 }
 
+// what's in its hand, and the colour of its business end
+function heldItem() { return S && S.out ? S.items.find(x => x.slot === S.held) : null; }
+function heldColour(it) {
+  const t = TOOLS[it.id];
+  return t ? MAT[t[1]] : it.id < 256 ? blockColour(it.id, it.meta) : (ITEMS[it.id] || [[170, 170, 170]])[0];
+}
 // the colour of the bot's hand: from its owner's skin (the end of the arm), or plain skin colour
 function handColour() {
   const h = S && S.skin && S.skin[18];
@@ -1692,8 +1698,11 @@ function draw(now) {
       const side = t.x >= me.s.x ? 1 : -1;
       const ax = side > 0 ? me.left + 3 * s : me.left - s;
       plot(ax, me.top + 3 * s, lit(handColour(), me.l), me.k, false, "me");                             // the hand (its skin's)
-      plot(ax + side * s, me.top + (up ? 1 : 3) * s, lit([150, 150, 150], me.l), me.k, false, "me");    // the pick head
-      plot(ax + side * s, me.top + 2 * s, lit([104, 78, 44], me.l), me.k, false, "me");
+      const held = heldItem();
+      if (held) {   // what it holds: the head in the tool's material, then the handle
+        plot(ax + side * s, me.top + (up ? 1 : 3) * s, lit(heldColour(held), me.l), me.k, false, "me");
+        if (TOOLS[held.id]) plot(ax + side * s, me.top + 2 * s, lit([104, 78, 44], me.l), me.k, false, "me");
+      }
     }
   }
   // the bot seen through walls: a faint outline, so you never lose it
@@ -2086,9 +2095,15 @@ function drawSide(dt) {
     if (S.anim === "mine" || S.anim === "fight") {   // the hand (its skin's) and the tool, swinging towards what it works on
       const up = Math.floor(animT * 8) % 2 === 0, tx = S.dig ? S.dig[o.h] * o.hs + 0.5 : me[o.h] * o.hs + 1;
       const side = tx >= me[o.h] * o.hs ? 1 : -1, ax = at.x + (side > 0 ? 1.5 * px : -2.5 * px);
-      sg.fillStyle = css(handColour()); sg.fillRect(ax, at.top + 3 * px, px, px);
-      sg.fillStyle = "#969696"; sg.fillRect(ax + side * px, at.top + (up ? 1 : 3) * px, px, px);
-      sg.fillStyle = "#684e2c"; sg.fillRect(ax + side * px, at.top + 2 * px, px, px);
+      const held = heldItem();
+      if (held) {   // the real picture of what it holds, gripped at the handle, swinging
+        const size = Math.round(c * 0.8);
+        sg.save();
+        sg.translate(ax + px / 2, at.top + 3.5 * px); sg.scale(side, 1); sg.rotate(up ? -0.7 : 0.5);
+        sg.drawImage(smallIcon(held.id, held.meta), -size * 0.2, -size * 0.8, size, size);
+        sg.restore();
+      }
+      sg.fillStyle = css(handColour()); sg.fillRect(ax, at.top + 3 * px, px, px);   // the hand (its skin's), over the grip
     }
     tags.unshift([S.name, at.x, at.top - 4, true]);
   }
