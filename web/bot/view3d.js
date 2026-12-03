@@ -106,14 +106,77 @@ function initGL() {
 }
 
 // tile: the atlas cell with a block's top (side 0) or side (1) texture, drawn on first use
+// plant: a see-through picture for plants and other small things (the map's own textures are filled squares),
+// 16 x 16, top row first; null: use the block's ordinary texture
+function plant(id, meta) {
+  const px = new Array(256).fill(null);
+  const put = (x, y, c, v = 1) => { x = Math.round(x); y = Math.round(y); if (x >= 0 && y >= 0 && x < 16 && y < 16) px[y * 16 + x] = [c[0] * v, c[1] * v, c[2] * v, 1]; };
+  const n = (a, b, s = 0) => hash(a, b, id * 13 + s, meta);
+  const blob = (cx, cy, r, c, holes = 0) => { for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (Math.hypot(x - cx, y - cy) <= r && n(x, y, 5) >= holes) put(x, y, c, 0.8 + n(x, y) * 0.35); };
+  const stem = (x, y0, y1, c) => { for (let y = y0; y <= y1; y++) put(x, y, c, 0.85 + n(x, y) * 0.2); };
+  const GREEN = [96, 160, 56], BROWN = [120, 86, 44];
+  switch (id) {
+    case 31:
+      if (meta === 0) return plant(32, 0);   // a dead shrub
+      for (let b = 0; b < 9; b++) {          // blades of grass (a fern's are fronds)
+        const x0 = 1 + n(b, 0, 1) * 14, h = 6 + n(b, 1, 1) * 9, lean = (n(b, 2, 1) - 0.5) * 5;
+        for (let t = 0; t <= h; t++) {
+          put(x0 + lean * t / h, 15 - t, meta === 2 ? [70, 130, 50] : GREEN, 0.75 + n(b, t) * 0.4);
+          if (meta === 2 && t % 3 === 1 && t > 2) { put(x0 + lean * t / h - 1, 15 - t + 1, [70, 130, 50], 0.8); put(x0 + lean * t / h + 1, 15 - t + 1, [70, 130, 50], 0.8); }
+        }
+      }
+      break;
+    case 32: {   // a dead bush: dry twigs
+      stem(8, 10, 15, BROWN);
+      for (const [dx, dy, len] of [[-1, -1, 6], [1, -1, 6], [-1, -2, 4], [1, -2, 5], [0, -1, 4]])
+        for (let t = 1; t <= len; t++) put(8 + dx * t * 0.8, 10 + dy * t * 0.8, BROWN, 0.8 + n(t, dx) * 0.3);
+      break;
+    }
+    case 6:   // a sapling: a stem and a tuft of leaves (spruce darker, birch lighter)
+      stem(7, 9, 15, BROWN); stem(8, 10, 15, BROWN);
+      blob(7.5, 6, 4.6, (meta & 3) === 1 ? [40, 80, 40] : (meta & 3) === 2 ? [110, 160, 70] : [60, 120, 40], 0.18);
+      break;
+    case 37: case 38: {   // dandelion, rose
+      stem(8, 7, 15, GREEN); put(7, 12, GREEN); put(6, 11, GREEN); put(9, 11, GREEN); put(10, 10, GREEN);
+      const c = id === 37 ? [240, 215, 40] : [205, 30, 30];
+      blob(8, 5, 2.6, c); put(8, 5, id === 37 ? [200, 150, 20] : [140, 20, 20]);
+      break;
+    }
+    case 39: case 40:   // mushrooms
+      stem(7, 11, 15, [225, 215, 195]); stem(8, 11, 15, [225, 215, 195]);
+      for (let y = 7; y <= 10; y++) for (let x = 4 + (y === 7 ? 1 : 0); x <= 11 - (y === 7 ? 1 : 0); x++)
+        put(x, y, id === 39 ? [150, 110, 80] : (n(x, y, 2) < 0.15 ? [240, 240, 240] : [200, 30, 30]), 0.9 + n(x, y) * 0.15);
+      break;
+    case 59: {   // wheat: taller and yellower as it grows
+      const g = Math.min(7, meta) / 7, c = [96 + (200 - 96) * g, 160 + (180 - 160) * g, 56 + (60 - 56) * g], h = 3 + Math.min(7, meta) * 1.6;
+      for (const x of [2, 5, 8, 11, 14]) { stem(x, Math.round(15 - h), 15, c); if (meta >= 7) put(x, Math.round(15 - h) - 1, [210, 170, 70]); }
+      break;
+    }
+    case 83:   // sugar canes
+      for (const x of [3, 8, 12]) for (let y = 0; y < 16; y++) put(x, y, y % 5 === 0 ? [100, 150, 70] : [150, 200, 100], 0.9 + n(x, y) * 0.15);
+      break;
+    case 50: case 75: case 76:   // torches
+      stem(7, 6, 15, [130, 95, 55]); stem(8, 6, 15, [110, 80, 45]);
+      for (const [x, y, c] of [[7, 5, 0], [8, 5, 0], [7, 4, 1], [8, 4, 1], [7, 3, 2]])
+        put(x, y, id === 50 ? [[255, 220, 90], [255, 170, 40], [255, 240, 160]][c] : id === 76 ? [230, 30, 20] : [90, 20, 20]);
+      break;
+    case 51:   // fire
+      for (let x = 0; x < 16; x++) { const h = 6 + n(x, 0, 3) * 10; for (let t = 0; t < h; t++) put(x, 15 - t, t > h - 3 ? [255, 220, 80] : [240, 110 + t * 6, 20], 0.85 + n(x, t) * 0.2); }
+      break;
+    default: return null;
+  }
+  return px.map(p => p || [0, 0, 0, 0]);
+}
+const FLAT3 = new Set([27, 28, 66, 55, 70, 72]);   // lie flat on the ground: rails, redstone, pressure plates
 function tile(id, meta, side) {
-  const k = id * 64 + (id === 35 || id === 17 ? meta & 15 : 0) * 2 + side;
+  const pl = side === 1 && SMALL.has(id) ? plant(id, meta) : null;
+  const k = id * 64 + (pl ? 32 + (meta & 15) : (id === 35 || id === 17 ? meta & 15 : 0) * 2 + side);
   let t = V3.tiles.get(k);
   if (t !== undefined) return t;
   t = V3.tiles.size;
   if (t >= GLTILES * GLTILES) return 0;
   V3.tiles.set(k, t);
-  const src = faceTex(id, meta, side, 16), tx = (t % GLTILES) * 16, ty = Math.floor(t / GLTILES) * 16, buf = new Uint8Array(16 * 16 * 4);
+  const src = pl || faceTex(id, meta, side, 16), tx = (t % GLTILES) * 16, ty = Math.floor(t / GLTILES) * 16, buf = new Uint8Array(16 * 16 * 4);
   src.forEach((p, i) => { buf[i * 4] = p[0]; buf[i * 4 + 1] = p[1]; buf[i * 4 + 2] = p[2]; buf[i * 4 + 3] = p[3] * 255; });
   const gl = V3.gl;
   gl.bindTexture(gl.TEXTURE_2D, V3.tex);
@@ -185,6 +248,20 @@ function meshArea(a) {
         const [sk, bl] = dy === 1 ? lightOf(x, y + 1, z) : lightOf(x + dx, y + dy, z + dz);
         wet.add(corners(x, y, z, x + 1, y + h, z + 1), tile(id, meta, side), sk, bl, shade);
       }
+      continue;
+    }
+    if (FLAT3.has(id)) {   // a picture on the ground
+      const [sk, bl] = lightOf(x, y, z), h = y + (id === 70 || id === 72 ? 0.0625 : 0.02);
+      solid.add([x, h, z, x, h, z + 1, x + 1, h, z + 1, x + 1, h, z], tile(id, meta, 0), sk, bl, 1);
+      continue;
+    }
+    if (id === 65) {   // a ladder: against the block it hangs on
+      const [sk, bl] = lightOf(x, y, z), t = tile(id, meta, 1), m = meta & 7, f = 0.06;
+      const c = m === 2 ? [x, y, z + 1 - f, x, y + 1, z + 1 - f, x + 1, y + 1, z + 1 - f, x + 1, y, z + 1 - f]
+        : m === 3 ? [x, y, z + f, x, y + 1, z + f, x + 1, y + 1, z + f, x + 1, y, z + f]
+        : m === 4 ? [x + 1 - f, y, z, x + 1 - f, y + 1, z, x + 1 - f, y + 1, z + 1, x + 1 - f, y, z + 1]
+        : [x + f, y, z, x + f, y + 1, z, x + f, y + 1, z + 1, x + f, y, z + 1];
+      solid.add(c, t, sk, bl, 0.85);
       continue;
     }
     if (SMALL.has(id) && id !== 78) {   // flowers, torches, ...: two crossed pictures
@@ -534,6 +611,15 @@ function drawCol(data, mvp, off) {
   gl.disableVertexAttribArray(P.aL);
 }
 
+// mobColour: hostile ones red; the others green, and yellow once they've been in a fight (attacked: they don't
+// start one), for as long as the page is open
+const HOSTILE3 = new Set(["creeper", "skeleton", "spider", "zombie", "slime", "ghast", "giant", "mob"]);
+const attacked3 = new Set();
+function mobColour(e) {
+  if (HOSTILE3.has((e.name || "").toLowerCase())) return [0.78, 0.22, 0.18, 1];
+  return attacked3.has(e.id) ? [0.92, 0.78, 0.15, 1] : [0.3, 0.72, 0.36, 1];
+}
+
 // ---- drawing
 function boxLines(x0, y0, z0, x1, y1, z1) {
   const c = [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], out = [];
@@ -619,6 +705,8 @@ function draw3d(dt) {
   // the bot and the others in their skins' colours; mobs are red boxes, and out of sight while you build
   // (a fight is turn by turn, so it waits for you to look)
   const figs = [], lightNow = 1 - 0.6 * L.dark;
+  for (const en of (S.combat && S.combat.enemies) || []) attacked3.add(en.id);
+  const mobEdges = [];   // a dark outline, so a green one stands out on grass
   if (S.out) {
     const me = shown.get("me") || S;
     figure(figs, me, faceOf("me", me, S.yaw), S.skin && S.skin.length >= 18 ? S.skin : DEFAULT_SKIN, true, lightNow);
@@ -626,10 +714,11 @@ function draw3d(dt) {
   for (const e of S.entities || []) {
     const p = shown.get(e.id) || e;
     if (e.kind === "item") drawFlat(boxTris(p.x - 0.12, p.y, p.z - 0.12, p.x + 0.12, p.y + 0.24, p.z + 0.12), gl.TRIANGLES, [0.95, 0.8, 0.3, 1], mvp, zero);
-    else if (e.kind === "mob") { if (!buildMode) drawFlat(boxTris(p.x - 0.35, p.y, p.z - 0.35, p.x + 0.35, p.y + 1.6, p.z + 0.35), gl.TRIANGLES, [0.75, 0.25, 0.2, 1], mvp, zero); }
+    else if (e.kind === "mob") { if (!buildMode) drawFlat(boxTris(p.x - 0.35, p.y, p.z - 0.35, p.x + 0.35, p.y + 1.6, p.z + 0.35), gl.TRIANGLES, mobColour(e), mvp, zero); mobEdges.push(...boxLines(p.x - 0.35, p.y, p.z - 0.35, p.x + 0.35, p.y + 1.6, p.z + 0.35)); }
     else figure(figs, p, faceOf(e.id, p), e.skin && e.skin.length >= 18 ? e.skin : DEFAULT_SKIN, e.kind === "bot", lightNow);
   }
   drawCol(figs, mvp, zero);
+  drawFlat(mobEdges, gl.LINES, [0.08, 0.08, 0.08, 1], mvp, zero);
 
   gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.depthMask(false);

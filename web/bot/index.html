@@ -2101,8 +2101,9 @@ function mobMenu(e, mob) {
   const p = document.createElement("p"); p.className = "dim";
   p.textContent = mob.name[0].toUpperCase() + mob.name.slice(1); menu.appendChild(p);
   const add = (label, fn, cls) => { const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { menu.hidden = true; fn(); }; menu.appendChild(b); };
-  add("Attack (light)", () => order("attack", [String(mob.id), "light"]), "go");
-  add("Attack (heavy)", () => order("attack", [String(mob.id), "heavy"]), "stop");
+  const hit = () => { if (typeof attacked3 !== "undefined") attacked3.add(mob.id); };   // (the 3D view colours it)
+  add("Attack (light)", () => { hit(); order("attack", [String(mob.id), "light"]); }, "go");
+  add("Attack (heavy)", () => { hit(); order("attack", [String(mob.id), "heavy"]); }, "stop");
   add("Close", () => {});
   menu.hidden = false;
   const left = Math.min(e.clientX - r.left + 8, r.width - menu.offsetWidth - 4), top = Math.min(e.clientY - r.top + 8, r.height - menu.offsetHeight - 4);
