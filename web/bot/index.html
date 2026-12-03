@@ -80,6 +80,8 @@
              radial-gradient(1px 1px at 72% 71%, #fff 50%, transparent 51%), radial-gradient(1.5px 1.5px at 33% 83%, #eef 50%, transparent 51%),
              radial-gradient(1px 1px at 88% 88%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 46% 96%, #fff 50%, transparent 51%);
            background-size: 240px 240px; transition: opacity 2s; }
+  #box3Bar { position: absolute; left: 50%; top: calc(2 * var(--u)); transform: translateX(-50%); flex-wrap: wrap; justify-content: center; max-width: calc(100% - 16px); z-index: 3; }
+  #glCv { position: absolute; left: 0; top: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
   #sideCv { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
   #cv { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges; transform-origin: 0 0; }
   .tag { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; pointer-events: none; color: #fff;
@@ -209,7 +211,7 @@
       <button id="cutBtn" title="Cut away what's above the bot">Cut: auto</button>
       <button id="layerDown" title="Slice the map one layer lower (Page Down, or Shift + wheel)">&#9660;</button><button id="layerUp" title="Slice the map one layer higher (Page Up, or Shift + wheel)">&#9650;</button>
       <button id="detailBtn" title="Size of a block on the map">Detail: 8 px</button>
-      <span class="views"><button id="isoBtn" aria-pressed="true" title="The map, from an angle">Map</button><button id="topBtn" aria-pressed="false" title="Straight down, like a floor plan: good for building">Top</button><button id="sideBtn" aria-pressed="false" title="A cross-section through the bot, seen from the side (like Terraria): good for digging down">Side</button></span>
+      <span class="views"><button id="isoBtn" aria-pressed="true" title="The map, from an angle">Map</button><button id="topBtn" aria-pressed="false" title="Straight down, like a floor plan: good for building">Top</button><button id="sideBtn" aria-pressed="false" title="A cross-section through the bot, seen from the side (like Terraria): good for digging down">Side</button><button id="d3Btn" aria-pressed="false" title="3D, with a free camera: W A S D to fly, Space / Q to go up / down, drag to look, F back to the bot">3D</button></span>
       <button id="followBtn" aria-pressed="true">Follow</button>
       <button id="buildBtn" aria-pressed="false" title="Draw what the bot should build">Build</button>
       <button id="areaBtn" aria-pressed="false" title="Drag over the blocks the bot should mine">Mine area</button>
@@ -224,6 +226,7 @@
         <button id="toolFill" aria-pressed="false" title="Fill a hole: the block you point at and everything empty under it">Fill</button>
         <button id="toolErase" aria-pressed="false">Erase</button>
         <button id="toolRect" aria-pressed="false" title="Drag marks a rectangle (the same as Shift + drag)">Rectangle</button>
+        <button id="toolShape" hidden title="What a box you drag in 3D becomes: all of it, just its shell, or only its walls">Box: solid</button>
         <button id="planClear">Clear plan</button>
         <button id="planUndo" hidden>Undo clear</button>
         <button id="buildGo" class="go">Build it</button>
@@ -241,9 +244,16 @@
       <div id="stars"></div>
       <canvas id="cv"></canvas>
       <canvas id="sideCv" hidden></canvas>
+      <canvas id="glCv" hidden></canvas>
       <div id="tags"></div>
       <div id="bubble" class="panel" hidden></div>
       <div id="menu" class="panel" hidden></div>
+      <div id="box3Bar" class="panel row" hidden>
+        <span class="dim" id="box3Info"></span>
+        <button id="box3Down" title="Lower (wheel, Page Down or ↓)">&#9660;</button><button id="box3Up" title="Taller (wheel, Page Up or ↑)">&#9650;</button>
+        <button id="box3Shape" title="All of it, just its shell, or only its walls">Box: solid</button>
+        <button id="box3Go" class="go" title="Enter">Plan it</button><button id="box3Cancel" title="Escape">Cancel</button>
+      </div>
     </div>
   </section>
 
@@ -420,7 +430,7 @@ let A = null, nextA = null;   // the area on screen, and a newer one being drawn
 let areaAt = 0, areaFor = null, lastBreakSeen = -1;
 let view = { k: 0, zoom: 2, cut: "auto", detail: 2, follow: true };
 try { Object.assign(view, JSON.parse(localStorage.getItem("retromc-bot-view") || "{}")); view.follow = true; } catch (e) {}
-const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut === "layer" ? "auto" : view.cut, detail: view.detail, side: !!view.side, top: !!view.top })); } catch (e) {} };
+const saveView = () => { try { localStorage.setItem("retromc-bot-view", JSON.stringify({ k: view.k, zoom: view.zoom, cut: view.cut === "layer" ? "auto" : view.cut, detail: view.detail, side: !!view.side, top: !!view.top, d3: !!view.d3 })); } catch (e) {} };
 
 async function pollState() {
   try {
@@ -786,6 +796,7 @@ function showBuild() {
   const needs = (B.needs || []).map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : " ✓")).join(", ");
   $("buildInfo").textContent = plan.size
     ? `${plan.size} planned, ${B.left} still to do${B.remove ? ` (${B.remove} to take away)` : ""}${needs ? ": " + needs : ""}. Right-click (or Erase): unplan a block, or mark a real one to take away.`
+    : view.d3 ? "3D: drag to look, W A S D to fly (Space / Q up and down, Ctrl faster, F back to the bot). Click a block's side to plan a block there, on planned ones too; right-click (or Erase) takes one away or marks a real block to be mined. Shift + drag (or Box) drags a rectangle on that layer, then the wheel or ▲ ▼ makes it taller or deeper. Nothing is built until you press Build it."
     : "Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag (or Rectangle) marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time. Nothing is built until you press Build it.";
   $("buildGo").disabled = !S.out || !B.left;
 }
@@ -1696,9 +1707,9 @@ function draw(now) {
   const dt = Math.min(0.1, (now - lastFrame) / 1000);
   glide(dt); lastFrame = now; animT += dt;
   keepAreaAhead(dt);
-  if (view.side || view.top) {   // the side and top views draw straight from the area: no isometric drawing needed
+  if (view.side || view.top || view.d3) {   // the side, top and 3D views draw straight from the area: no isometric drawing needed
     if (nextA) { A = nextA; nextA = null; }
-    if (S) { if (view.side) drawSide(dt); else drawTop(dt); }
+    if (S) { if (view.side) drawSide(dt); else if (view.top) drawTop(dt); else draw3d(dt); }
     return;
   }
   driveRaster();
@@ -1922,7 +1933,7 @@ function panBy(dx, dy) {   // the map moved (dx, dy) screen pixels under your fi
 }
 let rectMode = false;   // the Rectangle button: a drag marks a rectangle (like Shift + drag)
 viewEl.addEventListener("pointerdown", e => {
-  if (e.target.closest("#menu")) return;
+  if (e.target.closest("#menu, #box3Bar")) return;
   if (isTouch(e)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (touches.size >= 2) {   // a second finger: pinch (whatever the first one started is dropped)
     clearTimeout(longTimer);
@@ -2023,7 +2034,7 @@ viewEl.addEventListener("pointerup", e => {
   if (areaMode) return;   // (a right-click there moves the map only)
   if (view.side) sideClick(e); else if (view.top) topClick(e); else clickMap(e);
 });
-$("followBtn").onclick = () => { view.follow = true; $("followBtn").setAttribute("aria-pressed", "true"); };
+$("followBtn").onclick = () => { if (view.d3) d3Follow(); view.follow = true; $("followBtn").setAttribute("aria-pressed", "true"); };
 $("zoomIn").onclick = () => { view.zoom = Math.min(10, view.zoom + 1); saveView(); };
 $("zoomOut").onclick = () => { view.zoom = Math.max(1, view.zoom - 1); saveView(); };
 $("rotL").onclick = () => { view.k = (view.k + 3) & 3; terrainDirty = true; sideCam = null; showCut(); saveView(); };
@@ -2374,19 +2385,24 @@ function sideClick(e) {
 }
 // the three views: the isometric map, the top view and the side view
 function setView(mode) {
-  const was = view.side || view.top;
-  view.side = mode === "side"; view.top = mode === "top";
-  for (const [id, m] of [["isoBtn", "iso"], ["topBtn", "top"], ["sideBtn", "side"]]) $(id).setAttribute("aria-pressed", mode === m);
+  const was = view.side || view.top || view.d3;
+  view.side = mode === "side"; view.top = mode === "top"; view.d3 = mode === "3d";
+  for (const [id, m] of [["isoBtn", "iso"], ["topBtn", "top"], ["sideBtn", "side"], ["d3Btn", "3d"]]) $(id).setAttribute("aria-pressed", mode === m);
   const flat = view.side || view.top;
-  cv.hidden = flat; sideCv.hidden = !flat;
+  cv.hidden = flat || view.d3; sideCv.hidden = !flat; $("glCv").hidden = !view.d3;
+  for (const id of ["rotL", "rotR", "zoomOut", "zoomIn", "cutBtn", "layerDown", "layerUp", "detailBtn"]) $(id).hidden = view.d3;
+  $("toolShape").hidden = !view.d3; $("toolRect").textContent = view.d3 ? "Box" : "Rectangle";
+  if (view.d3) tagsEl.innerHTML = "";
+  if (typeof showBox3 === "function") { if (!view.d3) box3 = null; showBox3(); }
   sideCam = null; topCam = null; hover = null; pointed = null; placeAt = null; $("menu").hidden = true;
-  if (was && !flat) { T = null; terrainDirty = true; urgentRaster = true; }
+  if (was && !flat && !view.d3) { T = null; terrainDirty = true; urgentRaster = true; }
   showCut(); saveView();
 }
 const setSide = on => setView(on ? "side" : "iso");
 $("isoBtn").onclick = () => setView("iso");
 $("topBtn").onclick = () => setView("top");
 $("sideBtn").onclick = () => setView("side");
+$("d3Btn").onclick = () => setView("3d");
 
 
 
@@ -2680,7 +2696,7 @@ let pollGen = 0;
 function start() {
   $("login").hidden = true; $("app").hidden = false;
   showCut(); showDetail();
-  if (view.side) setView("side"); else if (view.top) setView("top");
+  if (view.side) setView("side"); else if (view.top) setView("top"); else if (view.d3) setView("3d");
   const gen = ++pollGen;          // signing in again stops the old loop
   // every 250 ms while the bot is on the move (so it glides instead of jumping), every second otherwise
   const loop = async () => {
@@ -2694,5 +2710,6 @@ function start() {
 requestAnimationFrame(draw);
 if (token) start(); else { $("login").hidden = false; }
 </script>
+<script src="view3d.js"></script>
 </body>
 </html>
