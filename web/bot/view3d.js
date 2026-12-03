@@ -660,6 +660,29 @@ function drawMesh(m, mvp, off, alpha, L, eye) {
   gl.disableVertexAttribArray(P.aUV); gl.disableVertexAttribArray(P.aL);
 }
 
+// hpBars3: a health bar over each mob the bot is fighting (or that is after it), facing the camera
+function hpBars3(mvp, zero) {
+  const c = S.combat;
+  if (!c || !c.enemies || !c.enemies.length) return;
+  const { r, u } = camBasis(), back = [], fill = [], aim = [];
+  const quad = (out, p, x0, x1, y0, y1) => {
+    const at = (x, y) => [p.x + r[0] * x + u[0] * y, p.y + 2 + r[1] * x + u[1] * y, p.z + r[2] * x + u[2] * y];
+    for (const [x, y] of [[x0, y0], [x1, y0], [x1, y1], [x0, y0], [x1, y1], [x0, y1]]) out.push(...at(x, y));
+  };
+  for (const en of c.enemies) {
+    const m = (S.entities || []).find(e => e.id === en.id);
+    if (!m) continue;
+    const p = shown.get(m.id) || m, k = Math.max(0, Math.min(1, en.hp / en.max));
+    quad(en.turn ? aim : back, p, -0.52, 0.52, -0.09, 0.09);
+    quad(back, p, -0.46, 0.46, -0.05, 0.05);
+    if (k > 0) quad(fill, p, -0.46, -0.46 + 0.92 * k, -0.05, 0.05);
+  }
+  V3.gl.disable(V3.gl.DEPTH_TEST);   // seen through walls: it's what the fight is about
+  drawFlat(aim, V3.gl.TRIANGLES, [0.95, 0.8, 0.25, 1], mvp, zero);
+  drawFlat(back, V3.gl.TRIANGLES, [0.12, 0.05, 0.05, 1], mvp, zero);
+  drawFlat(fill, V3.gl.TRIANGLES, [0.88, 0.2, 0.2, 1], mvp, zero);
+  V3.gl.enable(V3.gl.DEPTH_TEST);
+}
 function draw3d(dt) {
   if (!V3) {
     try { V3 = initGL(); } catch (e) { V3 = null; console.error(e); }
@@ -720,6 +743,7 @@ function draw3d(dt) {
   }
   drawCol(figs, mvp, zero);
   drawFlat(mobEdges, gl.LINES, [0.08, 0.08, 0.08, 1], mvp, zero);
+  if (!buildMode) hpBars3(mvp, zero);
 
   gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.depthMask(false);

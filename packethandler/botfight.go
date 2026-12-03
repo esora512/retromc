@@ -7,6 +7,7 @@ package packethandler
 import (
 	"fmt"
 	"math"
+	"sort"
 
 	"github.com/leNicDev/retromc/crafting"
 	"github.com/leNicDev/retromc/entities"
@@ -88,7 +89,7 @@ func (b *Bot) inReach(w *level.World, any bool) *entities.Mob {
 
 // defend: on any job but a fight, it hits back at a monster within reach (its job waits meanwhile). true: it did.
 func (b *Bot) defend(w *level.World) bool {
-	if turnBased || b.Task.Kind == "fight" || b.asleep {
+	if turnBased || b.NoDefend || b.Task.Kind == "fight" || b.asleep {
 		return false
 	}
 	m := b.inReach(w, false)
@@ -186,4 +187,47 @@ func (b *Bot) doFight(w *level.World) {
 			b.Task.Slot = -1 // the next one around, or done
 		}
 	}
+}
+
+// realtimeView: the mob it's after and the monsters close by that are after it (or within reach), with their health;
+// nil when there are none
+func (b *Bot) realtimeView(w *level.World) *CombatView {
+	pl := b.pl
+	me := pl.GetEntityId()
+	v := &CombatView{Realtime: true, Enemies: []EnemyView{}, Log: []string{}}
+	add := func(m *entities.Mob, target bool) {
+		v.Enemies = append(v.Enemies, EnemyView{Id: m.EntityId, Name: mobName(m), HP: max(0, m.HP), Max: entities.MaxHealth(m.MobType),
+			Dist: math.Round(distTo(pl, m)*10) / 10, Turn: target})
+	}
+	var target *entities.Mob
+	if b.Task.Kind == "fight" {
+		if m, ok := w.Entities[int32(b.Task.Slot)].(*entities.Mob); ok && m.HP > 0 && m.Dimension == pl.Dimension {
+			target = m
+			add(m, true)
+		}
+	}
+	for _, e := range w.Entities {
+		m, ok := e.(*entities.Mob)
+		if !ok || m == target || m.HP <= 0 || m.Dimension != pl.Dimension {
+			continue
+		}
+		d := distTo(pl, m)
+		if d <= botReach && isHostile(m) || d <= botFightNear && m.TargetId == me {
+			add(m, false)
+		}
+	}
+	if len(v.Enemies) == 0 {
+		return nil
+	}
+	if len(v.Enemies) > 1 { // the target first, then the closest
+		rest := v.Enemies[1:]
+		if target == nil {
+			rest = v.Enemies
+		}
+		sort.Slice(rest, func(i, j int) bool { return rest[i].Dist < rest[j].Dist })
+	}
+	if len(v.Enemies) > 6 {
+		v.Enemies = v.Enemies[:6]
+	}
+	return v
 }

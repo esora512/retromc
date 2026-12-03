@@ -24,7 +24,7 @@ var botHelp = []string{
 	"/bot come - walk to you    /bot home - the chest next to you is home",
 	"/bot deposit - empty the bag into the home chest",
 	"/bot give - hand it what you hold    /bot take - get its bag",
-	"/bot hold <1-9> - which hotbar slot it holds    /bot autotool on|off",
+	"/bot hold <1-9> - which hotbar slot it holds    /bot autotool on|off    /bot defend on|off",
 	"/bot collect - pick up items lying around",
 	"/bot fetch <item> - get it from the home chest, e.g. iron_pickaxe",
 	"/bot craft <thing> [times] - e.g. /bot craft stone_pickaxe",
@@ -443,6 +443,18 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		}
 		b.event("Auto tools off: it keeps what it holds")
 		return "Auto tools off", nil
+	case "defend":
+		if turnBased {
+			return "", fmt.Errorf("fights are turn-based here")
+		}
+		on := len(args) == 0 || args[0] == "on"
+		b.NoDefend = !on
+		if on {
+			b.event("Auto-defend on: it hits back at monsters with what it holds")
+			return "Auto-defend on (it uses what it holds: give it a sword)", nil
+		}
+		b.event("Auto-defend off: it won't fight unless told to")
+		return "Auto-defend off", nil
 	case "collect":
 		b.setTask(BotTask{Kind: "collect"})
 		b.collected = b.bagTotal()
@@ -603,6 +615,7 @@ type BotView struct {
 	Mineable    []string      `json:"mineable"`
 	Nearby      []BotNearby   `json:"nearby"`
 	Manual      bool          `json:"manual"`
+	Defend      bool          `json:"defend"` // it hits back at monsters by itself
 	HomeTrusted bool          `json:"homeTrusted"`
 	HomeItems   []BotItemView `json:"homeItems"` // the home chest, when its chunk is loaded (nil otherwise)
 	HomeSize    int           `json:"homeSize,omitempty"`
@@ -653,7 +666,8 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
 	v.Skin = SkinColors(b.Owner)
 	v.Manual, v.HomeTrusted, v.BotsOff = b.Manual, b.HomeTrusted, Bots.off
-	v.Combat = b.combatView()
+	v.Defend = !b.NoDefend && !turnBased
+	v.Combat = b.combatView(w)
 	v.Recipes = b.recipeViews()
 	v.Smelts = b.smeltViews()
 	v.Area = b.areaView()

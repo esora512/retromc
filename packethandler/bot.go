@@ -107,6 +107,8 @@ type Bot struct {
 	Tokens  []string         `json:"tokens,omitempty"` // sha256 of the browser sessions' tokens
 	Task    BotTask          `json:"task"`
 	Manual  bool             `json:"manual,omitempty"` // the owner chose what it holds: don't swap tools
+	// NoDefend: it doesn't hit back at monsters on its own (real-time fighting); it does with what it holds otherwise
+	NoDefend bool `json:"noDefend,omitempty"`
 	// HomeTrusted: the owner set the home chest standing next to it (or it's in their claim), so the bot may also take
 	// things out of it. A home picked from the web page on someone else's chest is for unloading only.
 	HomeTrusted bool        `json:"homeTrusted,omitempty"`
@@ -558,7 +560,7 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 				b.hurtBy = "killed by a " + foe.GetName()
 			}
 			// real time: something hurt it from further off (an arrow): it goes after that, then back to its job
-			if foe := b.nearestFoe(w, 16); foe != nil && !turnBased && b.Task.Kind != "fight" && !b.asleep {
+			if foe := b.nearestFoe(w, 16); foe != nil && !turnBased && !b.NoDefend && b.Task.Kind != "fight" && !b.asleep {
 				if _, err := b.attackOrder(w, []string{fmt.Sprint(foe.EntityId)}); err == nil {
 					b.event("Attacked: fighting back")
 				}

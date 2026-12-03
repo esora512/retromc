@@ -171,6 +171,7 @@
            padding: calc(2 * var(--u)) calc(3 * var(--u)); border: var(--u) solid transparent; }
   .enemy.sel { border-color: var(--gold); }
   .enemy.turn .nm::after { content: "  (its turn)"; color: #ffb0a0; }
+  #fightPanel.rt .enemy.turn .nm::after { content: "  (target)"; color: var(--gold); }
   .enemy .hpbar { grid-column: 1 / -1; height: calc(4 * var(--u)); background: #3a1a1a; border: var(--u) solid #000; }
   .enemy .hpbar i { display: block; height: 100%; background: #e04040; }
   #fightLog { list-style: none; margin: calc(4 * var(--u)) 0 0; padding: calc(3 * var(--u)); display: grid; gap: var(--u);
@@ -313,7 +314,7 @@
     </section>
 
     <section class="panel">
-      <div class="bagHead"><h2>Bag</h2><button id="autoBtn" title="Let it pick the best tool for each block">Auto tools: on</button></div>
+      <div class="bagHead"><h2>Bag</h2><span><button id="defendBtn" hidden title="Hit back at monsters that come within reach, with whatever it holds (give it a sword before you leave it alone)">Auto-defend: on</button> <button id="autoBtn" title="Let it pick the best tool for each block">Auto tools: on</button></span></div>
       <div id="bag"></div>
       <div id="slotMenu" class="row" hidden>
         <span id="slotName" class="dim"></span>
@@ -517,6 +518,7 @@ $("respawnBtn").onclick = () => {
   if (confirm("Respawn at spawn?\n\nIt dies where it is and drops everything it carries there (the red X). " +
               "It comes back at the world spawn. Collect items sends it back for its things, but they vanish after 5 minutes.")) order("kill");
 };
+$("defendBtn").onclick = () => order("defend", [S && S.defend ? "off" : "on"]);
 $("autoBtn").onclick = () => order("autotool", [S && S.manual ? "on" : "off"]);
 $("mineBtn").onclick = () => order("mine", [$("mineSel").value.replace(/ /g, "_"), String($("mineCount").value || 64)]);
 
@@ -540,6 +542,8 @@ function showState() {
   for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount", "collectBtn", "respawnBtn"]) $(id).disabled = !S.out;
   $("forgetDeathBtn").hidden = !S.death;
   $("fightNowBtn").hidden = !S.out;
+  $("defendBtn").hidden = !S.out || !!(S.combat && !S.combat.realtime) || S.defend === undefined;
+  $("defendBtn").textContent = "Auto-defend: " + (S.defend ? "on" : "off");
   $("fightNowBtn").textContent = S.task && S.task.kind === "fight" ? "Stop fighting" : "Fight";
   $("sleepBtn").hidden = !S.out || !isNight() || S.dim !== 0 || (S.task && S.task.kind === "sleep");
   if (!(S.nearby || []).length) { $("mineBtn").disabled = true; $("mineSel").disabled = true; }
@@ -1024,28 +1028,31 @@ function showFight() {
   $("fightPanel").hidden = !c;
   if (!c) { fightTarget = 0; turnAlerted = false; return; }
   if (!c.enemies.some(e => e.id === fightTarget)) fightTarget = c.enemies.length ? c.enemies[0].id : 0;
-  $("fightTitle").textContent = c.over ? "Fight over" : "Fight!";
+  const rt = !!c.realtime;
+  $("fightPanel").classList.toggle("rt", rt);
+  $("fightTitle").textContent = c.over ? "Fight over" : rt ? (S.task && S.task.kind === "fight" ? "Fighting" : "Monsters close") : "Fight!";
+  $("fightLog").hidden = rt;
   const t = $("fightTurn");
   t.className = c.yourTurn ? "mine" : "dim";
-  t.textContent = c.over ? "" : c.yourTurn ? (c.waiting ? `Your turn · ${Math.ceil(c.left)}s` : `Your turn: ${c.chosen || "..."}`) : `${c.turn}'s turn`;
-  turnDeadline = c.waiting && !c.over ? { at: performance.now() + c.left * 1000, total: c.total || 30 } : null;
+  t.textContent = rt ? (S.defend || (S.task && S.task.kind === "fight") ? "" : "auto-defend is off") : c.over ? "" : c.yourTurn ? (c.waiting ? `Your turn · ${Math.ceil(c.left)}s` : `Your turn: ${c.chosen || "..."}`) : `${c.turn}'s turn`;
+  turnDeadline = c.waiting && !c.over && !rt ? { at: performance.now() + c.left * 1000, total: c.total || 30 } : null;
   for (const id of ["lightBtn", "heavyBtn", "fleeBtn"]) $(id).disabled = c.over || !S.out;
   $("eatBtn").disabled = c.over || !S.out || !S.items.some(x => FOOD[x.id]) || S.hp >= 20;
-  $("fightBtns").hidden = c.over;
+  $("fightBtns").hidden = c.over || rt;
   // let you know it's your turn when the page is in the background
   if (c.waiting && !turnAlerted && document.hidden) { turnAlerted = true; document.title = "⚔ Your turn! " + baseTitle; }
   if (!c.waiting) turnAlerted = false;
-  const key = JSON.stringify([c.enemies, fightTarget, c.log]);
+  const key = JSON.stringify([c.enemies, fightTarget, c.log, rt]);
   if (key === fightKey) return;
   fightKey = key;
   const box = $("enemies"); box.innerHTML = "";
   for (const e of c.enemies) {
     const d = document.createElement("div");
-    d.className = "enemy" + (e.id === fightTarget ? " sel" : "") + (e.turn ? " turn" : "");
+    d.className = "enemy" + ((rt ? e.turn : e.id === fightTarget) ? " sel" : "") + (e.turn ? " turn" : "");
     d.innerHTML = `<span class="nm"></span><span class="dim">${e.hp}/${e.max} · ${e.dist} m</span><div class="hpbar"><i style="width:${100 * e.hp / e.max}%"></i></div>`;
     d.querySelector(".nm").textContent = e.name;
-    d.title = "Click to aim at this one";
-    d.onclick = () => { fightTarget = e.id; fightKey = ""; showFight(); };
+    d.title = rt ? "Click to go after this one" : "Click to aim at this one";
+    d.onclick = rt ? () => order("attack", [String(e.id)]) : () => { fightTarget = e.id; fightKey = ""; showFight(); };
     box.appendChild(d);
   }
   const log = $("fightLog"); log.innerHTML = "";

@@ -538,6 +538,7 @@ type CombatView struct {
 	Enemies  []EnemyView `json:"enemies"`
 	Log      []string    `json:"log"`
 	Over     bool        `json:"over,omitempty"`
+	Realtime bool        `json:"realtime,omitempty"` // no turns: the mobs it's fighting or that are after it
 }
 
 type EnemyView struct {
@@ -549,9 +550,12 @@ type EnemyView struct {
 	Turn bool    `json:"turn"`
 }
 
-func (b *Bot) combatView() *CombatView {
+func (b *Bot) combatView(w *level.World) *CombatView {
 	if b.pl == nil {
 		return nil
+	}
+	if !turnBased {
+		return b.realtimeView(w)
 	}
 	e := combat.byPlayer[b.pl.GetEntityId()]
 	if e == nil {
