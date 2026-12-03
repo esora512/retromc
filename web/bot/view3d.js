@@ -67,6 +67,11 @@ void main() {
 const FLAT_VS = `#version 300 es
 in vec3 aPos; uniform mat4 uMVP; uniform vec3 uOff;
 void main() { gl_Position = uMVP * vec4(aPos + uOff, 1.0); }`;
+const COL_VS = `#version 300 es
+in vec3 aPos; in vec3 aL; uniform mat4 uMVP; uniform vec3 uOff; out vec3 vCol;
+void main() { gl_Position = uMVP * vec4(aPos + uOff, 1.0); vCol = aL; }`;
+const COL_FS = `#version 300 es
+precision mediump float; in vec3 vCol; out vec4 o; void main() { o = vec4(vCol, 1.0); }`;
 const FLAT_FS = `#version 300 es
 precision mediump float; uniform vec4 uColor; out vec4 o; void main() { o = uColor; }`;
 
@@ -89,7 +94,7 @@ const GLATLAS = 1024, GLTILES = GLATLAS / 16;
 function initGL() {
   const gl = glCv.getContext("webgl2", { antialias: false, alpha: false });
   if (!gl) return null;
-  const V = { gl, prog: compile(gl, VS, FS), flat: compile(gl, FLAT_VS, FLAT_FS), tiles: new Map(), pixels: new Uint8Array(GLATLAS * GLATLAS * 4) };
+  const V = { gl, prog: compile(gl, VS, FS), flat: compile(gl, FLAT_VS, FLAT_FS), col: compile(gl, COL_VS, COL_FS), tiles: new Map(), pixels: new Uint8Array(GLATLAS * GLATLAS * 4) };
   V.tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, V.tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, GLATLAS, GLATLAS, 0, gl.RGBA, gl.UNSIGNED_BYTE, V.pixels);
@@ -373,7 +378,8 @@ glCv.addEventListener("pointermove", e => {
   if (fingers3.has(e.pointerId)) fingers3.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch3 && fingers3.size === 2) {   // two fingers: pinch flies forward / back, moving them slides the camera
     const n = twoF();
-    moveCam((n.d - pinch3.d) * 0.05, -(n.x - pinch3.x) * 0.03, (n.y - pinch3.y) * 0.03);
+    moveCam(0, -(n.x - pinch3.x) * 0.03, (n.y - pinch3.y) * 0.03);   // two fingers moving: slide
+    if (Math.abs(n.d / pinch3.d - 1) > 0.002) zoom3({ clientX: n.x, clientY: n.y }, (n.d / pinch3.d - 1) * 5);   // pinch: zoom where they are
     pinch3 = n; return;
   }
   if (box3 && !box3.pending) {
@@ -409,8 +415,19 @@ glCv.addEventListener("pointerleave", () => { hover3 = null; pointed = null; });
 glCv.addEventListener("wheel", e => {
   e.preventDefault(); e.stopPropagation();
   if (box3) { boxHeight(e.deltaY < 0 ? 1 : -1); return; }   // taller / deeper
-  moveCam(e.deltaY < 0 ? 2 : -2, 0, 0);
+  zoom3(e, e.deltaY < 0 ? 1 : -1);
 }, { passive: false });
+// zoom3: towards what's under the pointer (or away), a part of the way there, so it slows down as it gets close
+function zoom3(at, dir) {
+  const { o, d } = rayAt(at), h = pick3(o, d);
+  const dist = h ? Math.hypot(h.x + 0.5 - o[0], h.y + 0.5 - o[1], h.z + 0.5 - o[2]) : 20;
+  let step = Math.max(0.5, Math.min(10, dist * 0.2)) * dir;
+  if (dir > 0 && h && dist > 2) step = Math.min(step, dist - 1.5);   // not into the block (from right up against one, on through)
+  if (step === 0) return;
+  cam3.x += d[0] * step; cam3.y = Math.max(-5, Math.min(160, cam3.y + d[1] * step)); cam3.z += d[2] * step;
+  view.follow = false; $("followBtn").setAttribute("aria-pressed", "false");
+}
+function zoomCentre(dir) { const r = glCv.getBoundingClientRect(); zoom3({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }, dir); }
 function cycleShape() {
   boxShape = { solid: "hollow", hollow: "walls", walls: "solid" }[boxShape];
   $("toolShape").textContent = $("box3Shape").textContent = "Box: " + boxShape;
@@ -447,6 +464,50 @@ document.addEventListener("keydown", e => {
   else if (e.key === "PageUp" || e.key === "ArrowUp") { e.preventDefault(); boxHeight(1); }
   else if (e.key === "PageDown" || e.key === "ArrowDown") { e.preventDefault(); boxHeight(-1); }
 });
+
+// ---- people: a blocky figure built from the skin the server boils down to 3 x 6 colours as seen from the front
+// (hair, face, arm / shirt / arm twice, leg / legs / leg, leg / gap / leg), each colour a block of its part
+const DEFAULT_SKIN = ["#3b2a1a", "#3b2a1a", "#3b2a1a", "#b98a6a", "#a87a5a", "#b98a6a", "#b98a6a", "#2aa5a5", "#b98a6a",
+  "#a87a5a", "#2aa5a5", "#a87a5a", "#3a3a9a", "#3a3a9a", "#3a3a9a", "#3a3a9a", "", "#3a3a9a"];
+const facing3 = new Map();   // which way each one last walked (bots say which way they face; others don't)
+function hexRGB(h) { return [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255]; }
+function figure(out, p, f, skin, hat, light) {
+  const R = [f[1], -f[0]];   // the figure's left-to-right as you face it is its own right-to-left
+  for (let r = 0; r < 6; r++) for (let c = 0; c < 3; c++) {
+    const hex = hat && r === 0 ? "#f2c94c" : skin[r * 3 + c];
+    if (!hex) continue;
+    const col = hexRGB(hex), lx = (1 - c) * 0.2, y1 = 1.8 - r * 0.3, y0 = y1 - 0.3;
+    const d = r < 2 ? 0.25 : r < 4 && c === 1 ? 0.15 : 0.125;   // head, body, arms and legs
+    FACES.forEach(([dx, dy, dz, shade, , corners]) => {
+      const k = (dy ? (dy > 0 ? 1 : 0.55) : dx ? 0.72 : 0.88) * light, q = corners(lx - 0.1, y0, -d, lx + 0.1, y1, d);
+      for (const i of [0, 1, 2, 0, 2, 3]) {
+        const x = q[i * 3], y = q[i * 3 + 1], z = q[i * 3 + 2];
+        out.push(p.x + x * R[0] + z * f[0], p.y + y, p.z + x * R[1] + z * f[1], col[0] * k, col[1] * k, col[2] * k);
+      }
+    });
+  }
+}
+function faceOf(id, p, yaw) {
+  if (yaw !== undefined) return [-Math.sin(yaw * Math.PI / 180), Math.cos(yaw * Math.PI / 180)];
+  const o = facing3.get(id);
+  if (!o) { facing3.set(id, { x: p.x, z: p.z, f: [0, 1] }); return [0, 1]; }
+  const dx = p.x - o.x, dz = p.z - o.z, l = Math.hypot(dx, dz);
+  if (l > 0.05) { o.f = [dx / l, dz / l]; o.x = p.x; o.z = p.z; }
+  return o.f;
+}
+function drawCol(data, mvp, off) {
+  if (!data.length) return;
+  const gl = V3.gl, P = V3.col;
+  gl.useProgram(P.p);
+  gl.uniformMatrix4fv(P.u.uMVP, false, mvp); gl.uniform3fv(P.u.uOff, off);
+  if (!V3.colBuf) V3.colBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, V3.colBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
+  gl.enableVertexAttribArray(P.aPos); gl.vertexAttribPointer(P.aPos, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(P.aL); gl.vertexAttribPointer(P.aL, 3, gl.FLOAT, false, 24, 12);
+  gl.drawArrays(gl.TRIANGLES, 0, data.length / 6);
+  gl.disableVertexAttribArray(P.aL);
+}
 
 // ---- drawing
 function boxLines(x0, y0, z0, x1, y1, z1) {
@@ -530,21 +591,20 @@ function draw3d(dt) {
   gl.disable(gl.BLEND); gl.depthMask(true);
   drawMesh(V3.solid, mvp, areaOff, 1, L, eye);
   // the bot and the others: plain boxes (a body and a head)
-  const people = (p, body, head) => {
-    drawFlat(boxTris(p.x - 0.3, p.y, p.z - 0.3, p.x + 0.3, p.y + 1.4, p.z + 0.3), gl.TRIANGLES, body, mvp, zero);
-    drawFlat(boxTris(p.x - 0.25, p.y + 1.4, p.z - 0.25, p.x + 0.25, p.y + 1.9, p.z + 0.25), gl.TRIANGLES, head, mvp, zero);
-  };
+  // the bot and the others in their skins' colours; mobs are red boxes, and out of sight while you build
+  // (a fight is turn by turn, so it waits for you to look)
+  const figs = [], lightNow = 1 - 0.6 * L.dark;
   if (S.out) {
     const me = shown.get("me") || S;
-    people(me, [0.25, 0.4, 0.85, 1], [0.88, 0.7, 0.55, 1]);
-    drawFlat(boxLines(me.x - 0.31, me.y, me.z - 0.31, me.x + 0.31, me.y + 1.91, me.z + 0.31), gl.LINES, [1, 1, 0.3, 1], mvp, zero);
+    figure(figs, me, faceOf("me", me, S.yaw), S.skin && S.skin.length >= 18 ? S.skin : DEFAULT_SKIN, true, lightNow);
   }
   for (const e of S.entities || []) {
     const p = shown.get(e.id) || e;
     if (e.kind === "item") drawFlat(boxTris(p.x - 0.12, p.y, p.z - 0.12, p.x + 0.12, p.y + 0.24, p.z + 0.12), gl.TRIANGLES, [0.95, 0.8, 0.3, 1], mvp, zero);
-    else if (e.kind === "mob") drawFlat(boxTris(p.x - 0.35, p.y, p.z - 0.35, p.x + 0.35, p.y + 1.6, p.z + 0.35), gl.TRIANGLES, [0.75, 0.25, 0.2, 1], mvp, zero);
-    else people(p, e.kind === "bot" ? [0.55, 0.35, 0.75, 1] : [0.3, 0.6, 0.35, 1], [0.88, 0.7, 0.55, 1]);
+    else if (e.kind === "mob") { if (!buildMode) drawFlat(boxTris(p.x - 0.35, p.y, p.z - 0.35, p.x + 0.35, p.y + 1.6, p.z + 0.35), gl.TRIANGLES, [0.75, 0.25, 0.2, 1], mvp, zero); }
+    else figure(figs, p, faceOf(e.id, p), e.skin && e.skin.length >= 18 ? e.skin : DEFAULT_SKIN, e.kind === "bot", lightNow);
   }
+  drawCol(figs, mvp, zero);
 
   gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.depthMask(false);

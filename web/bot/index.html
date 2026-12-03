@@ -796,7 +796,7 @@ function showBuild() {
   const needs = (B.needs || []).map(n => `${n.count} ${n.name}` + (n.slot < n.count ? ` (has ${n.slot})` : " ✓")).join(", ");
   $("buildInfo").textContent = plan.size
     ? `${plan.size} planned, ${B.left} still to do${B.remove ? ` (${B.remove} to take away)` : ""}${needs ? ": " + needs : ""}. Right-click (or Erase): unplan a block, or mark a real one to take away.`
-    : view.d3 ? "3D: drag to look, W A S D to fly (Space / Q up and down, Ctrl faster, F back to the bot). Click a block's side to plan a block there, on planned ones too; right-click (or Erase) takes one away or marks a real block to be mined. Shift + drag (or Box) drags a rectangle on that layer, then the wheel or ▲ ▼ makes it taller or deeper. Nothing is built until you press Build it."
+    : view.d3 ? "3D: drag to look, the wheel (or + −, or a pinch) zooms to where you point, W A S D to fly (Space / Q up and down, Ctrl faster, F back to the bot). Click a block's side to plan a block there, on planned ones too; right-click (or Erase) takes one away or marks a real block to be mined. Shift + drag (or Box) drags a rectangle on that layer, then the wheel or ▲ ▼ makes it taller or deeper. Nothing is built until you press Build it."
     : "Click a block's side to plan a block there. Fill plans a hole full, from the bottom. Right-click (or Erase) takes one away, or marks a real block to be mined. Shift + drag (or Rectangle) marks a rectangle; ▼ ▲ (or Page Down / Up) slice the map a layer at a time. Nothing is built until you press Build it.";
   $("buildGo").disabled = !S.out || !B.left;
 }
@@ -2035,8 +2035,8 @@ viewEl.addEventListener("pointerup", e => {
   if (view.side) sideClick(e); else if (view.top) topClick(e); else clickMap(e);
 });
 $("followBtn").onclick = () => { if (view.d3) d3Follow(); view.follow = true; $("followBtn").setAttribute("aria-pressed", "true"); };
-$("zoomIn").onclick = () => { view.zoom = Math.min(10, view.zoom + 1); saveView(); };
-$("zoomOut").onclick = () => { view.zoom = Math.max(1, view.zoom - 1); saveView(); };
+$("zoomIn").onclick = () => { if (view.d3) { zoomCentre(1); return; } view.zoom = Math.min(10, view.zoom + 1); saveView(); };
+$("zoomOut").onclick = () => { if (view.d3) { zoomCentre(-1); return; } view.zoom = Math.max(1, view.zoom - 1); saveView(); };
 $("rotL").onclick = () => { view.k = (view.k + 3) & 3; terrainDirty = true; sideCam = null; showCut(); saveView(); };
 $("rotR").onclick = () => { view.k = (view.k + 1) & 3; terrainDirty = true; sideCam = null; showCut(); saveView(); };
 const CUTS = ["auto", "on", "off"];
@@ -2390,7 +2390,7 @@ function setView(mode) {
   for (const [id, m] of [["isoBtn", "iso"], ["topBtn", "top"], ["sideBtn", "side"], ["d3Btn", "3d"]]) $(id).setAttribute("aria-pressed", mode === m);
   const flat = view.side || view.top;
   cv.hidden = flat || view.d3; sideCv.hidden = !flat; $("glCv").hidden = !view.d3;
-  for (const id of ["rotL", "rotR", "zoomOut", "zoomIn", "cutBtn", "layerDown", "layerUp", "detailBtn"]) $(id).hidden = view.d3;
+  for (const id of ["rotL", "rotR", "cutBtn", "layerDown", "layerUp", "detailBtn"]) $(id).hidden = view.d3;
   $("toolShape").hidden = !view.d3; $("toolRect").textContent = view.d3 ? "Box" : "Rectangle";
   if (view.d3) tagsEl.innerHTML = "";
   if (typeof showBox3 === "function") { if (!view.d3) box3 = null; showBox3(); }
