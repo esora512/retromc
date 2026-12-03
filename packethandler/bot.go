@@ -153,6 +153,7 @@ type Bot struct {
 	hurtBy                 string     // what hurt it last ("fell 25 blocks", "killed by a Zombie"), for the death message
 	hurtTick               int64
 	swungAt                int64     // when it last swung at a mob (real-time fighting)
+	shots                  []botShot // arrows on their way: they hit when they get there
 	hop                    *BlockPos // the next stop on a long trip
 	hopFails               int
 	deathSeen              bool // a collect job has been to where it died
@@ -587,6 +588,7 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 	if b.gravity(w) {
 		return
 	}
+	b.landShots(w)
 	if b.defend(w) { // a monster within reach: it hits back first
 		return
 	}

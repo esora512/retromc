@@ -38,6 +38,9 @@ type Arrow struct {
 	CollectorId         int32
 	HitId               int32
 	Dead                bool
+	// Life > 0: a bot's shot, only to be seen: it hurts nothing (the bot deals the damage when it lands) and is gone
+	// after Life ticks or on hitting a block
+	Life int
 
 	MovementState c.MovementState
 
@@ -149,7 +152,12 @@ func (a *Arrow) Tick(w WorldShared) {
 		ex, ey, ez = sx+(ex-sx)*frac, sy+(ey-sy)*frac, sz+(ez-sz)*frac
 	}
 
-	if target := a.findEntityHit(w, sx, sy, sz, ex, ey, ez); target != nil {
+	if a.Life > 0 {
+		if hitBlock || a.ticksInAir >= a.Life {
+			a.Dead = true
+			return
+		}
+	} else if target := a.findEntityHit(w, sx, sy, sz, ex, ey, ez); target != nil {
 		var owner c.Entity
 		if a.OwnerId != 0 {
 			owner, _ = w.GetEntity(a.OwnerId)
@@ -316,4 +324,23 @@ func (b aabb) clipSegment(sx, sy, sz, ex, ey, ez float64) (float64, bool) {
 		}
 	}
 	return tMin, true
+}
+
+// NewShot: an arrow that only shows a bot's shot from eye height at (x, y, z) to (tx, ty, tz), gone when it gets there
+func NewShot(id int32, owner c.Entity, x, y, z, tx, ty, tz float64, dim int32) *Arrow {
+	a := &Arrow{EntityId: id, Dim: dim, CollectorId: -1, TileX: -1, TileY: -1, TileZ: -1, X: x, Y: y, Z: z}
+	if owner != nil {
+		a.OwnerId = owner.GetEntityId()
+	}
+	dx, dy, dz := tx-x, ty-y, tz-z
+	d := math.Sqrt(dx*dx + dy*dy + dz*dz)
+	ticks := max(1, int(math.Ceil(d/2)))
+	// straight at it, fast enough that the drop on the way (gravity) stays small: lift it by that much
+	dy += arrowGravity * float64(ticks*ticks) / 2
+	d = math.Sqrt(dx*dx + dy*dy + dz*dz)
+	a.Vx, a.Vy, a.Vz = dx/d*2, dy/d*2, dz/d*2
+	a.Life = ticks + 1
+	a.faceVelocity()
+	a.syncState(false)
+	return a
 }
