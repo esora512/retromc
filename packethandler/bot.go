@@ -153,6 +153,7 @@ type Bot struct {
 	watchedAt              time.Time  // when its owner's page last asked for it (they're watching: it waits for their choice)
 	hurtBy                 string     // what hurt it last ("fell 25 blocks", "killed by a Zombie"), for the death message
 	hurtTick               int64
+	swungAt                int64     // when it last swung at a mob (real-time fighting)
 	hop                    *BlockPos // the next stop on a long trip
 	hopFails               int
 	deathSeen              bool // a collect job has been to where it died
@@ -556,6 +557,12 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 			if foe := b.nearestFoe(w, 5); foe != nil {
 				b.hurtBy = "killed by a " + foe.GetName()
 			}
+			// real time: something hurt it from further off (an arrow): it goes after that, then back to its job
+			if foe := b.nearestFoe(w, 16); foe != nil && !turnBased && b.Task.Kind != "fight" && !b.asleep {
+				if _, err := b.attackOrder(w, []string{fmt.Sprint(foe.EntityId)}); err == nil {
+					b.event("Attacked: fighting back")
+				}
+			}
 		}
 		if m.tick-b.hurtLog > 200 {
 			b.event("Got hurt (%d/20 HP)", pl.HP)
@@ -579,6 +586,9 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		ms.VelocityChanged, ms.UntrackVelocityIn = false, 0
 	}
 	if b.gravity(w) {
+		return
+	}
+	if b.defend(w) { // a monster within reach: it hits back first
 		return
 	}
 	if e := combat.byPlayer[pl.GetEntityId()]; e != nil { // in a fight: its job waits (combat.go plays its turns)
@@ -646,6 +656,8 @@ func (m *BotManager) tickBot(w *level.World, b *Bot) {
 		b.doPlace(w)
 	case "hunt":
 		b.doHunt(w)
+	case "fight":
+		b.doFight(w)
 	case "area":
 		b.doArea(w)
 	case "door":

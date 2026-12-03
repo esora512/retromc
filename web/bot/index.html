@@ -304,6 +304,7 @@
         <button id="homeBtn">Unload at home</button>
         <button id="respawnBtn" class="stop" title="Stuck? It dies where it is (dropping what it carries there) and comes back at the world spawn">Respawn at spawn</button>
         <button id="collectBtn" title="Pick up what lies within 48 blocks, and go back for its things where it last died (they vanish after 5 minutes)">Collect items</button>
+        <button id="fightNowBtn" hidden title="Go after the closest monster (within 16 blocks), and the ones around it, till none are left">Fight</button>
         <button id="sleepBtn" hidden title="Go to the nearest bed (within 32 blocks) and sleep till morning">Sleep</button>
         <button id="forgetDeathBtn" hidden title="Take the red X where it died off the map">Clear death mark</button>
       </div>
@@ -509,6 +510,7 @@ $("homeBtn").onclick = () => order("deposit");
 $("collectBtn").onclick = () => order("collect");
 $("forgetDeathBtn").onclick = () => order("forgetdeath");
 $("sleepBtn").onclick = () => order("sleep");
+$("fightNowBtn").onclick = () => order(S.task && S.task.kind === "fight" ? "flee" : "attack");
 // night, when a bed can be slept in (the game's hours)
 const isNight = () => { const t = worldTime() % 24000; return t >= 12541 && t < 23458; };
 $("respawnBtn").onclick = () => {
@@ -537,6 +539,8 @@ function showState() {
   if (S.botsOff && !S.out) { st.textContent = "An admin switched bots off for now"; st.className = "bad"; }
   for (const id of ["stopBtn", "mineBtn", "mineSel", "mineCount", "collectBtn", "respawnBtn"]) $(id).disabled = !S.out;
   $("forgetDeathBtn").hidden = !S.death;
+  $("fightNowBtn").hidden = !S.out;
+  $("fightNowBtn").textContent = S.task && S.task.kind === "fight" ? "Stop fighting" : "Fight";
   $("sleepBtn").hidden = !S.out || !isNight() || S.dim !== 0 || (S.task && S.task.kind === "sleep");
   if (!(S.nearby || []).length) { $("mineBtn").disabled = true; $("mineSel").disabled = true; }
   $("comeBtn").disabled = !S.out || !S.ownerOnline;
@@ -2102,8 +2106,8 @@ function mobMenu(e, mob) {
   p.textContent = mob.name[0].toUpperCase() + mob.name.slice(1); menu.appendChild(p);
   const add = (label, fn, cls) => { const b = document.createElement("button"); b.textContent = label; if (cls) b.className = cls; b.onclick = () => { menu.hidden = true; fn(); }; menu.appendChild(b); };
   const hit = () => { if (typeof attacked3 !== "undefined") attacked3.add(mob.id); };   // (the 3D view colours it)
-  add("Attack (light)", () => { hit(); order("attack", [String(mob.id), "light"]); }, "go");
-  add("Attack (heavy)", () => { hit(); order("attack", [String(mob.id), "heavy"]); }, "stop");
+  // (real time: it keeps hitting it, and the monsters around it, till they're gone)
+  add("Attack", () => { hit(); order("attack", [String(mob.id)]); }, "go");
   add("Close", () => {});
   menu.hidden = false;
   const left = Math.min(e.clientX - r.left + 8, r.width - menu.offsetWidth - 4), top = Math.min(e.clientY - r.top + 8, r.height - menu.offsetHeight - 4);

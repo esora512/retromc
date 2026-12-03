@@ -210,6 +210,12 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 	}
 	switch cmd {
 	case "fight", "attack":
+		if !turnBased {
+			if cmd == "fight" {
+				return "", fmt.Errorf("fights don't take turns here: use attack (it keeps hitting until they're all gone)")
+			}
+			return b.attackOrder(w, args)
+		}
 		return b.fightOrder(w, cmd, args)
 	case "build":
 		return b.Build(w)
@@ -296,6 +302,18 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		}
 		return b.Smelt(w, int16(id), n)
 	case "flee":
+		if !turnBased {
+			if b.Task.Kind != "fight" {
+				return "", fmt.Errorf("it isn't fighting")
+			}
+			resume := b.resume
+			b.setTask(BotTask{})
+			if resume != nil {
+				b.setTask(*resume)
+			}
+			b.event("Stopped fighting")
+			return "It stops fighting", nil
+		}
 		return b.fightOrder(w, "fight", []string{"flee"})
 	case "kill", "respawn":
 		if err := Bots.Respawn(w, b); err != nil {

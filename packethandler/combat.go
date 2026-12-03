@@ -10,6 +10,9 @@ package packethandler
 // nobody is watching. Mobs never hurt anyone outside their turn. PvP is off.
 //
 // Nothing here is saved: fights only exist while they last, and the world stays a plain Beta 1.7.3 world.
+//
+// With turnBased off (now), none of this runs: mobs fight in real time as in vanilla, and bots fight as in
+// botfight.go. PvP stays off either way.
 
 import (
 	"fmt"
@@ -59,12 +62,17 @@ type combatState struct {
 	tracker  *entities.EntityTracker
 }
 
+// turnBased: fights take turns (this file); off: real time, as in vanilla (botfight.go)
+const turnBased = false
+
 var combat = &combatState{byPlayer: map[int32]*Encounter{}, byMob: map[int32]*Encounter{}, calm: map[[2]int32]int64{}, nagged: map[int32]int64{}}
 
 // SetupCombat turns the combat on: mobs only fight in encounters from now on
 func SetupCombat(w *level.World, tracker *entities.EntityTracker) {
 	combat.world, combat.tracker = w, tracker
-	entities.EncounterHook = mobWantsToAttack
+	if turnBased {
+		entities.EncounterHook = mobWantsToAttack
+	}
 }
 
 // mobWantsToAttack: a mob is about to attack a player (in vanilla it would, now). It never attacks right away:

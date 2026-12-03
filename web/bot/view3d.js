@@ -706,6 +706,7 @@ function draw3d(dt) {
   // (a fight is turn by turn, so it waits for you to look)
   const figs = [], lightNow = 1 - 0.6 * L.dark;
   for (const en of (S.combat && S.combat.enemies) || []) attacked3.add(en.id);
+  if (S.task && S.task.kind === "fight" && S.task.slot) attacked3.add(S.task.slot);
   const mobEdges = [];   // a dark outline, so a green one stands out on grass
   if (S.out) {
     const me = shown.get("me") || S;
