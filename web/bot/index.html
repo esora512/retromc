@@ -333,11 +333,12 @@
     </section>
 
     <section class="panel" id="homePanel" hidden>
-      <div class="bagHead"><h2>Home chest</h2><span id="chestLock" class="dim" hidden title="It only takes out of a chest you set in game (/bot home next to it), one in your claim, or one it put down itself">🔒 unload only</span></div>
+      <div class="bagHead"><h2>Home chest</h2><span id="chestLock" class="dim" hidden title="The chest is in someone else's claim: it only unloads there">🔒 in someone's claim</span></div>
       <div id="chest" class="bagGrid"></div>
       <div id="chestMenu" class="row" hidden>
         <span id="chestName" class="dim"></span>
         <button id="fetchBtn" class="go">Fetch</button>
+        <button id="chestMoveBtn" title="Then click the slot to move it to (or drag a stack onto another slot)">Move</button>
       </div>
       <p class="dim" id="chestHint"></p>
     </section>
@@ -705,7 +706,16 @@ $("storeBtn").onclick = () => { if (picked !== null) order("store", [String(pick
 $("dropBtn").onclick = () => { if (picked !== null) order("drop", [String(picked)]); picked = null; bagKey = ""; showBag(); };
 $("moveBtn").onclick = () => { moving = picked; bagKey = ""; showBag(); };
 // the home chest: what's in it, and fetching a stack (it walks home for it)
-let chestKey = "", chestPicked = null;
+let chestKey = "", chestPicked = null, chestMoving = null;
+$("chestMoveBtn").onclick = () => { chestMoving = chestPicked; chestKey = ""; showChest(); };
+function chestSlot(i, has) {
+  if (chestMoving !== null) {                    // "Move": this click is where it goes
+    const from = chestMoving; chestMoving = chestPicked = null; chestKey = "";
+    if (from !== i) order("chestmove", [String(from), String(i)]);
+    showChest(); return;
+  }
+  chestPicked = has && chestPicked !== i ? i : null; chestKey = ""; showChest();
+}
 $("fetchBtn").onclick = () => { if (chestPicked !== null) order("fetch", [String(chestPicked)]); chestPicked = null; chestKey = ""; showChest(); };
 function slotDiv(it, onclick) {
   const d = document.createElement("div"); d.className = "slot";
@@ -1107,7 +1117,7 @@ $("chatForm").onsubmit = async e => {
 function showChest() {
   $("homePanel").hidden = !S.home;
   if (!S.home) return;
-  const key = JSON.stringify([S.homeItems, S.homeSize, S.homeTrusted, S.out, chestPicked]);
+  const key = JSON.stringify([S.homeItems, S.homeSize, S.homeTrusted, S.out, chestPicked, chestMoving]);
   if (key === chestKey) return;
   chestKey = key;
   const box = $("chest"); box.innerHTML = "";
@@ -1115,19 +1125,31 @@ function showChest() {
   const canTake = S.out && S.homeTrusted;
   $("chestLock").hidden = !!S.homeTrusted;
   for (let i = 0; i < (S.homeSize || 27); i++) {   // (a stack can be picked even when it may not take it: the menu then says why)
-    const it = items.get(i), d = slotDiv(it, it ? () => { chestPicked = chestPicked === i ? null : i; chestKey = ""; showChest(); } : null);
-    if (i === chestPicked) d.classList.add("picked");
+    const it = items.get(i), d = slotDiv(it, () => chestSlot(i, !!it));
+    if (i === chestPicked || i === chestMoving) d.classList.add("picked");
+    if (S.homeTrusted) {   // drag a stack onto another slot to move it
+      if (it) { d.draggable = true; d.ondragstart = e => { e.dataTransfer.setData("text/plain", "chest:" + i); e.dataTransfer.effectAllowed = "move"; }; }
+      d.ondragover = e => { e.preventDefault(); d.classList.add("over"); };
+      d.ondragleave = () => d.classList.remove("over");
+      d.ondrop = e => {
+        e.preventDefault(); d.classList.remove("over");
+        const m = /^chest:(\d+)$/.exec(e.dataTransfer.getData("text/plain"));
+        if (m && +m[1] !== i) order("chestmove", [m[1], String(i)]);
+      };
+    }
     box.appendChild(d);
   }
   box.hidden = !S.homeItems;
   const it = chestPicked !== null && items.get(chestPicked);
   $("chestMenu").hidden = !it;
-  if (it) $("chestName").textContent = it.name + (canTake ? "" : !S.homeTrusted ? " · it may only take from this chest once you set it in game: stand next to it and type /bot home" : " · send it out first");
+  if (it) $("chestName").textContent = chestMoving !== null ? `Moving ${it.name}: click where it goes` : it.name + (canTake ? "" : !S.homeTrusted ? " · it's in someone else's claim" : " · send it out to fetch it");
   $("fetchBtn").disabled = !canTake;
+  $("chestMoveBtn").disabled = !S.homeTrusted || chestMoving !== null;
+  if (chestMoving !== null) $("chestMenu").hidden = false;
   $("chestHint").textContent = !S.homeItems ? "The chest is far away (not loaded), so its contents aren't shown."
-    : !S.homeTrusted ? "It unloads here, but only takes things out of a chest you set in game: stand next to it and type /bot home."
-    : !S.out ? "Send it out to fetch things."
-    : "Click a stack to fetch it. It also comes here for a tool by itself when a job needs one.";
+    : !S.homeTrusted ? "This chest is in someone else's claim now: it only unloads here."
+    : !S.out ? "Send it out to fetch things. Drag a stack onto another slot (or pick it and press Move) to rearrange the chest."
+    : "Click a stack to fetch it or move it (or drag it onto another slot). It also comes here for a tool by itself when a job needs one.";
 }
 
 function showBag() {

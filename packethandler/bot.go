@@ -109,9 +109,6 @@ type Bot struct {
 	Manual  bool             `json:"manual,omitempty"` // the owner chose what it holds: don't swap tools
 	// NoDefend: it doesn't hit back at monsters on its own (real-time fighting); it does with what it holds otherwise
 	NoDefend bool `json:"noDefend,omitempty"`
-	// HomeTrusted: the owner set the home chest standing next to it (or it's in their claim), so the bot may also take
-	// things out of it. A home picked from the web page on someone else's chest is for unloading only.
-	HomeTrusted bool        `json:"homeTrusted,omitempty"`
 	BedSpawn    *BlockPos   `json:"bedSpawn,omitempty"` // the bed it last slept in: it comes back there
 	Plan        []PlanBlock `json:"plan,omitempty"`     // what the owner drew to build (Id 0: remove that block)
 	Built       []BlockPos  `json:"built,omitempty"`    // blocks it placed itself (it may take those away again)
@@ -1093,7 +1090,7 @@ func (b *Bot) doMine(w *level.World) {
 	}
 	b.status = fmt.Sprintf("Mining %s (%d/%d)", name, t.Done, t.Want)
 	if !b.canHarvest(t.Block) {
-		if chest := b.homeChest(w); chest != nil && b.HomeTrusted && !b.invFull() && bestToolSlot(chest, t.Block) >= 0 {
+		if chest := b.homeChest(w); chest != nil && b.homeOpen(w) && !b.invFull() && bestToolSlot(chest, t.Block) >= 0 {
 			b.event("No tool for %s in the bag: going home for one", name)
 			resume := *t
 			b.setTask(BotTask{Kind: "restock", Block: t.Block})
@@ -1407,7 +1404,7 @@ func (b *Bot) doDeposit(w *level.World) {
 		broadcastChestContents(w, nil, chest)
 	}
 	resume := b.resume
-	if b.HomeTrusted && one == 0 {
+	if b.homeOpen(w) && one == 0 {
 		b.restock(w, chest, resume)
 	}
 	b.setTask(BotTask{})
@@ -1420,6 +1417,16 @@ func (b *Bot) doDeposit(w *level.World) {
 }
 
 // ---------------------------------------------------------------- taking things from home
+
+// homeOpen: it may take things out of its home chest: anywhere but in someone else's claim (where the owner
+// couldn't open it either; a claim may come after the home was set)
+func (b *Bot) homeOpen(w *level.World) bool {
+	if b.Home == nil {
+		return false
+	}
+	owner, claimed := w.ClaimOwner(b.Home.X, b.Home.Y, b.Home.Z, b.HomeDim)
+	return !claimed || owner == b.Owner
+}
 
 func (b *Bot) homeChest(w *level.World) *inventory.Chest {
 	if b.pl == nil || b.Home == nil || b.HomeDim != b.pl.Dimension {
@@ -1513,8 +1520,8 @@ func (b *Bot) restock(w *level.World, c *inventory.Chest, job *BotTask) {
 // doFetch walks home, takes what it was sent for (fetch: a chest slot; restock: a tool for its job) and goes back
 // to what it was doing
 func (b *Bot) doFetch(w *level.World) {
-	if b.Home == nil || !b.HomeTrusted {
-		b.event("It may only take things from a home chest you set in game (/bot home)")
+	if b.Home == nil || !b.homeOpen(w) {
+		b.event("It may not take things from a chest in someone else's claim")
 		b.setTask(BotTask{})
 		return
 	}

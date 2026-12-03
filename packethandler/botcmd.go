@@ -69,7 +69,7 @@ func handleBotCommand(w *level.World, pl *player.Player, args []string) bool {
 			say("§cStand next to a chest to make it home")
 			return false
 		}
-		b.Home, b.HomeDim, b.HomeTrusted = &home, pl.Dimension, true // you stood next to it: it may take from it too
+		b.Home, b.HomeDim = &home, pl.Dimension
 		b.event("New home chest at %d %d %d", home.X, home.Y, home.Z)
 		say("Home chest set at %d %d %d (it unloads there and may take tools and food from it)", home.X, home.Y, home.Z)
 	case "give":
@@ -405,13 +405,8 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 			return "", fmt.Errorf("that chest is in %s's claim", owner)
 		}
 		home := BlockPos{c[0], c[1], c[2]}
-		owner, claimed := w.ClaimOwner(c[0], c[1], c[2], b.pl.Dimension)
-		// it may take from it too if the chest is in your claim, or the bot put it there itself
-		b.Home, b.HomeDim, b.HomeTrusted = &home, b.pl.Dimension, claimed && owner == b.Owner || b.builtSet()[home]
+		b.Home, b.HomeDim = &home, b.pl.Dimension
 		b.event("New home chest at %d %d %d", home.X, home.Y, home.Z)
-		if !b.HomeTrusted {
-			return "Home set. It unloads there; to let it take things out, set it in game with /bot home next to the chest", nil
-		}
 		return "Home set", nil
 	case "hold", "swap", "drop":
 		var slots []int
@@ -496,12 +491,14 @@ func BotCommand(w *level.World, b *Bot, cmd string, args []string, ip string) (s
 		}
 		b.event("Taking %s home", itemName(it.TypeId, it.Metadata))
 		return "Taking it home", nil
+	case "chestmove":
+		return b.chestMove(w, args)
 	case "fetch":
 		if b.Home == nil {
 			return "", fmt.Errorf("set a home chest first (/bot home next to a chest)")
 		}
-		if !b.HomeTrusted {
-			return "", fmt.Errorf("it may only take from a home chest you set in game: stand next to it and type /bot home")
+		if !b.homeOpen(w) {
+			return "", fmt.Errorf("the home chest is in someone else's claim now: it may only unload there")
 		}
 		chest := b.homeChest(w)
 		if chest == nil {
@@ -665,7 +662,7 @@ func (b *Bot) ViewAt(w *level.World, cx, cz float64) BotView {
 	v := BotView{Owner: b.Owner, Name: BotName(b.Owner), Out: b.pl != nil, Status: b.status, Anim: b.anim,
 		Task: b.Task, Stats: b.Stats, Home: b.Home, Death: b.Death, Tick: Bots.tick, Path: []BlockPos{}, Items: []BotItemView{}}
 	v.Skin = SkinColors(b.Owner)
-	v.Manual, v.HomeTrusted, v.BotsOff = b.Manual, b.HomeTrusted, Bots.off
+	v.Manual, v.HomeTrusted, v.BotsOff = b.Manual, b.homeOpen(w), Bots.off
 	v.Defend = !b.NoDefend && !turnBased
 	v.Combat = b.combatView(w)
 	v.Recipes = b.recipeViews()
@@ -939,4 +936,51 @@ func seeThrough(b constants.WBlock) bool {
 		return true
 	}
 	return false
+}
+
+// chestMove: move the stack in home chest slot a to slot b (both halves of a double chest count, 0-53): onto a
+// like stack as much as fits, else the two swap places. Only rearranging: from the page, wherever the bot is.
+func (b *Bot) chestMove(w *level.World, args []string) (string, error) {
+	if len(args) != 2 {
+		return "", fmt.Errorf("chestmove <from slot> <to slot>")
+	}
+	from, err1 := strconv.Atoi(args[0])
+	to, err2 := strconv.Atoi(args[1])
+	if err1 != nil || err2 != nil {
+		return "", fmt.Errorf("slots are numbers")
+	}
+	chest := b.homeChest(w)
+	if chest == nil {
+		return "", fmt.Errorf("the home chest isn't loaded or is gone")
+	}
+	if !b.homeOpen(w) {
+		return "", fmt.Errorf("the home chest is in someone else's claim")
+	}
+	n := len(chest.Items)
+	if from < 0 || from >= n || to < 0 || to >= n || from == to {
+		return "", fmt.Errorf("no such slot")
+	}
+	a, c := chest.Items[from], chest.Items[to]
+	if a.TypeId == -1 {
+		return "", fmt.Errorf("that slot is empty")
+	}
+	if c.TypeId == a.TypeId && c.Metadata == a.Metadata && inventory.IsStackable(a.TypeId) {
+		room := inventory.MaxStack(a.TypeId) - int(c.Count)
+		if room <= 0 {
+			chest.Items[from], chest.Items[to] = c, a
+		} else {
+			k := min(room, int(a.Count))
+			c.Count += byte(k)
+			a.Count -= byte(k)
+			if a.Count == 0 {
+				a = inventory.EmptyItem()
+			}
+			chest.Items[from], chest.Items[to] = a, c
+		}
+	} else {
+		chest.Items[from], chest.Items[to] = c, a
+	}
+	w.MarkChestChanged(chest, b.HomeDim)
+	broadcastChestContents(w, nil, chest)
+	return "Moved", nil
 }
