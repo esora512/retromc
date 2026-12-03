@@ -345,10 +345,33 @@ function look(dx, dy) {
   cam3.yaw -= dx * 0.005;
   cam3.pitch = Math.max(-1.55, Math.min(1.55, cam3.pitch - dy * 0.005));
 }
+// mobAt: the mob a ray from the pointer meets first, nearer than any block in the way (not while building: they
+// aren't drawn then), as the box it's drawn as, a little bigger so it's easy to click
+let mob3 = null;   // the one the pointer is on, outlined
+function mobAt(e) {
+  if (buildMode || !S || !S.out) return null;
+  const { o, d } = rayAt(e), h = pick3(o, d);
+  let best = null, bestT = h ? Math.hypot(h.x + 0.5 - o[0], h.y + 0.5 - o[1], h.z + 0.5 - o[2]) + 0.5 : 160;
+  for (const m of S.entities || []) {
+    if (m.kind !== "mob") continue;
+    const p = shown.get(m.id) || m, lo = [p.x - 0.45, p.y - 0.05, p.z - 0.45], hi = [p.x + 0.45, p.y + 1.7, p.z + 0.45];
+    let t0 = 0, t1 = bestT;
+    for (let k = 0; k < 3 && t0 <= t1; k++) {
+      if (Math.abs(d[k]) < 1e-9) { if (o[k] < lo[k] || o[k] > hi[k]) t0 = Infinity; continue; }
+      let a = (lo[k] - o[k]) / d[k], b = (hi[k] - o[k]) / d[k];
+      if (a > b) [a, b] = [b, a];
+      t0 = Math.max(t0, a); t1 = Math.min(t1, b);
+    }
+    if (t0 <= t1 && t0 < bestT) { bestT = t0; best = m; }
+  }
+  return best;
+}
 function click3(e, erase) {
   if (buildMode) { applyTarget(target3(e, erase || buildTool === "erase")); return; }
   const t = target3(e, false), h = hit3;
   if (erase) { if (S && S.out) placeNow(supported(t)); return; }   // right-click: put down the block it holds
+  const mob = mobAt(e);
+  if (mob) { mobMenu(e, mob); return; }   // attack it, as on the map
   if (!h || h.ghost || !S || !S.out) { $("menu").hidden = true; return; }
   blockMenu(e, h.x, h.y, h.z, h.id, 16, heldBlock() ? supported(t) : null);
 }
@@ -396,6 +419,8 @@ glCv.addEventListener("pointermove", e => {
   }
   hover3 = buildMode ? target3(e, buildTool === "erase" || (e.buttons & 2) !== 0) : (target3(e, false), null);
   pointed = !buildMode && hit3 && !hit3.ghost && S && S.out ? hit3 : null;
+  mob3 = mobAt(e);
+  glCv.style.cursor = mob3 ? "pointer" : "";
 });
 function up3(e) {
   e.stopPropagation();
@@ -411,7 +436,7 @@ function up3(e) {
 }
 glCv.addEventListener("pointerup", up3);
 glCv.addEventListener("pointercancel", up3);
-glCv.addEventListener("pointerleave", () => { hover3 = null; pointed = null; });
+glCv.addEventListener("pointerleave", () => { hover3 = null; pointed = null; mob3 = null; });
 glCv.addEventListener("wheel", e => {
   e.preventDefault(); e.stopPropagation();
   if (box3) { boxHeight(e.deltaY < 0 ? 1 : -1); return; }   // taller / deeper
@@ -633,6 +658,9 @@ function draw3d(dt) {
       drawFlat(boxLines(c.x - 0.005, c.y - 0.005, c.z - 0.005, c.x + 1.005, c.y + 1.005, c.z + 1.005), gl.LINES, col, mvp, zero);
     }
     $("coords").textContent = `${hover3.x} ${hover3.y} ${hover3.z}`;
+  } else if (mob3 && !buildMode) {
+    const p = shown.get(mob3.id) || mob3;
+    drawFlat(boxLines(p.x - 0.37, p.y - 0.01, p.z - 0.37, p.x + 0.37, p.y + 1.62, p.z + 0.37), gl.LINES, [1, 1, 1, 1], mvp, zero);
   } else if (hit3 && !buildMode) {
     const c = hit3;
     drawFlat(boxLines(c.x - 0.005, c.y - 0.005, c.z - 0.005, c.x + 1.005, c.y + 1.005, c.z + 1.005), gl.LINES, [0, 0, 0, 0.8], mvp, zero);
