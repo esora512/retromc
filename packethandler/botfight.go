@@ -135,6 +135,10 @@ func (b *Bot) attackOrder(w *level.World, args []string) (string, error) {
 		b.resume = &resume
 	}
 	b.event("Going after the %s", mobName(m))
+	if why := b.whyNoBow(); why != "" {
+		b.event("%s", why)
+		return "Going after it (" + why + ")", nil
+	}
 	return "Going after it", nil
 }
 
@@ -161,6 +165,9 @@ func (b *Bot) doFight(w *level.World) {
 		return
 	}
 	b.status = "Fighting the " + mobName(m)
+	if b.bowReady() {
+		b.status = fmt.Sprintf("Shooting at the %s (%d arrows)", mobName(m), b.bagCount(constants.Arrow.Value))
+	}
 	if Bots.tick-b.swungAt >= botSwingTicks {
 		if b.attack(w, m) { // a shot, or a hit within reach
 			b.clearNav()
@@ -294,6 +301,9 @@ func (b *Bot) shoot(w *level.World, m *entities.Mob) {
 	a := entities.NewShot(w.NextEntityId(), pl, pl.X, pl.Y+playerEyeHeight-0.1, pl.Z, m.X, m.Y+0.9, m.Z, pl.Dimension)
 	w.AddEntity(a)
 	b.shots = append(b.shots, botShot{mob: m.EntityId, at: Bots.tick + int64(a.Life) - 1})
+	if b.Task.Kind == "fight" {
+		b.status = fmt.Sprintf("Shooting at the %s (%d arrows)", mobName(m), b.bagCount(constants.Arrow.Value))
+	}
 	if b.bagCount(constants.Arrow.Value) == 0 {
 		b.event("Out of arrows: it hits with the bow now")
 	}
@@ -342,4 +352,24 @@ func (b *Bot) comingFor(w *level.World) *entities.Mob {
 		}
 	}
 	return best
+}
+
+// whyNoBow: why it won't shoot although it has a bow ("" when it will, or has no bow)
+func (b *Bot) whyNoBow() string {
+	held := b.pl.Inventory.Items[b.pl.HotbarSlot].TypeId
+	arrows := b.bagCount(constants.Arrow.Value)
+	switch {
+	case held == constants.Bow.Value && arrows == 0:
+		return "no arrows: it hits with the bow"
+	case held != constants.Bow.Value && b.bagCount(constants.Bow.Value) > 0:
+		what := "nothing"
+		if held != -1 {
+			what = itemName(held, 0)
+		}
+		if arrows == 0 {
+			return "it has a bow but no arrows"
+		}
+		return "it holds " + what + ", not its bow: Hold the bow to shoot"
+	}
+	return ""
 }
