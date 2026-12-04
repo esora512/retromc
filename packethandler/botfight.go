@@ -206,6 +206,9 @@ func (b *Bot) doFight(w *level.World) {
 // realtimeView: the mob it's after and the monsters close by that are after it (or within reach), with their health;
 // nil when there are none
 func (b *Bot) realtimeView(w *level.World) *CombatView {
+	if b.pl == nil { // not out
+		return nil
+	}
 	pl := b.pl
 	me := pl.GetEntityId()
 	v := &CombatView{Realtime: true, Enemies: []EnemyView{}, Log: []string{}}
