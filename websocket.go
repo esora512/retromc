@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/leNicDev/retromc/addon"
 	"github.com/leNicDev/retromc/player"
 )
 
@@ -97,9 +98,11 @@ func runOnRender(s *Server, b2 *b2Client) {
 	}
 
 	s.Run()
+	s.World.Enqueue(func() { addon.Load(s.World) })
 	startPersistence(s.World, b2)
 
 	mux := http.NewServeMux()
+	addon.Web(mux, s.World) // the addons' pages
 
 	// Satisfies Render's health check (TCP probe or HTTP GET, either way).
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,7 @@
 package packethandler
 
 import (
+	"github.com/leNicDev/retromc/addon"
 	"log"
 	"math"
 	"regexp"
@@ -73,8 +74,22 @@ func BroadcastWorldMsg(w *level.World, msg string) {
 	w.BroadcastPacket(p.Serialize())
 }
 
-func sendUsage(pl *player.Player, name string) {
+// helpEntries: the server's commands, then the addons'
+func helpEntries() []struct{ Name, Usage string } {
+	all := make([]struct{ Name, Usage string }, 0, len(commandHelp))
 	for _, c := range commandHelp {
+		all = append(all, struct{ Name, Usage string }{c.Name, c.Usage})
+	}
+	for _, a := range addon.All() {
+		for _, c := range a.Commands {
+			all = append(all, struct{ Name, Usage string }{c.Name, c.Help})
+		}
+	}
+	return all
+}
+
+func sendUsage(pl *player.Player, name string) {
+	for _, c := range helpEntries() {
 		if c.Name == name {
 			sendDebugMessage(pl, fmt.Sprintf("Usage: %s", c.Usage))
 			return
@@ -86,7 +101,7 @@ func handleHelpCommand(pl *player.Player, message string) {
 	arg := strings.TrimSpace(strings.TrimPrefix(message, "/help"))
 	if arg == "" {
 		lines := []string{"Available commands:"}
-		for _, c := range commandHelp {
+		for _, c := range helpEntries() {
 			lines = append(lines, c.Name)
 		}
 		sendDebugMessage(pl, lines...)
@@ -96,7 +111,7 @@ func handleHelpCommand(pl *player.Player, message string) {
 	if !strings.HasPrefix(arg, "/") {
 		arg = "/" + arg
 	}
-	for _, c := range commandHelp {
+	for _, c := range helpEntries() {
 		if c.Name == arg {
 			sendDebugMessage(pl, c.Name, fmt.Sprintf("Usage: %s", c.Usage))
 			return
@@ -110,6 +125,9 @@ func permitted(world *level.World, pl *player.Player, message string) bool {
 		return true
 	}
 	perms := world.PermissionsOf(pl.Username)
+	if c := addon.FindCommand(strings.Fields(message)[0]); c != nil && c.Mod {
+		return perms.CanBan
+	}
 	switch {
 	case strings.HasPrefix(message, "/claim"):
 		return perms.CanClaim
@@ -173,6 +191,10 @@ func handleChatMessageInPacket(p packets.ChatMessagePacket, pl *player.Player, w
 		if !permitted(world, pl, message) {
 			sendNoPermission(pl, cmdName)
 			return false
+		}
+
+		if c := addon.FindCommand(cmdName); c != nil {
+			return c.Run(world, pl, strings.Fields(message)[1:])
 		}
 
 		if strings.HasPrefix(message, "/tp") {
@@ -334,7 +356,7 @@ func handleChatMessageInPacket(p packets.ChatMessagePacket, pl *player.Player, w
 				world.BroadcastPacket(p.Serialize())
 			case 1:
 				pl.IsCreative = true
-				pl.Skywalk = true 
+				pl.Skywalk = true
 				p.Message = fmt.Sprintf("%s switched to Creative mode", pl.Username)
 				world.BroadcastPacket(p.Serialize())
 				sendDebugMessage(pl, "Skywalk enabled")

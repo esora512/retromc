@@ -235,6 +235,7 @@ func handleInteractWithEntityPacket(p packets.InteractWithEntityPacket, pl *play
 
 		if other.GetEntityType() == constants.Player {
 			otherPlayer := world.Players[other.GetEntityId()]
+			otherPlayer.LastAttacker, otherPlayer.LastAttackedAt = pl.GetEntityId(), world.Tick
 			dmg = dmgReduced(world, otherPlayer, otherPlayer.Inventory.Items, dmg)
 			SendSetHealth(otherPlayer.Connection, uint16(oldHP-dmg))
 			otherPlayer.MovementState.IsHurt = true
@@ -349,6 +350,9 @@ func HurtPlayer(world *level.World, pl *player.Player, attacker constants.Entity
 func damagePlayer(world *level.World, pl *player.Player, attacker constants.Entity, dmg int16, cause string) int16 {
 	if pl.HP <= 0 || pl.IsCreative || pl.AuthPending || dmg <= 0 {
 		return pl.HP
+	}
+	if attacker != nil {
+		pl.LastAttacker, pl.LastAttackedAt = attacker.GetEntityId(), world.Tick
 	}
 	fresh := true
 	if pl.HurtTime > playerMaxHurtTime/2 {

@@ -495,3 +495,7 @@ func (w *World) findGroundY(x, z, startY, dim int32) (int32, bool) {
 	}
 	return 0, false
 }
+
+func (w *World) FurnaceSlotChanged(f *inventory.Furnace, slot int16) {
+	w.makeSendFurnaceSlot()(f, f.Items[slot], slot)
+}

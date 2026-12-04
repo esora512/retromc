@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"flag"
+	"github.com/leNicDev/retromc/addon"
 	"io"
 	"log"
 	"net"
@@ -31,9 +32,9 @@ func main() {
 
 	wType := flag.String("wt", "Default", "World type for world generation")
 
-
 	logFile := flag.String("log", "server.log", "File to append the server log to")
 	offline := flag.Bool("offline", false, "Let non-premium players join with /register and /login; premium names still require auth")
+	webAddr := flag.String("web", os.Getenv("BOT_WEB_ADDR"), "Address for the bot web page, e.g. localhost:8080 (off when empty)")
 
 	flag.Parse()
 	if f, err := os.OpenFile(*logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
@@ -99,6 +100,8 @@ func main() {
 	startBetacraftHeartbeat(world)
 	runOnRender(&server, b2)
 	server.Run()
+	world.Enqueue(func() { addon.Load(world) })
+	startAddonWeb(world, *webAddr)
 	startPersistence(world, b2)
 	startLivemap(world)
 
@@ -185,7 +188,6 @@ type Server struct {
 	Tracker *entities.EntityTracker
 }
 
-
 func (s *Server) Run() {
 	go s.World.RunCommands()
 
@@ -220,6 +222,7 @@ func (s *Server) Run() {
 						}()
 					}
 				}
+				addon.Tick(s.World, s.Tracker)
 				s.Tracker.Manage(s.World)
 				s.World.FlushBlockQueue()
 				s.World.FlushLight()

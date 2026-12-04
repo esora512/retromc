@@ -211,6 +211,12 @@ type Player struct {
 	SkywalkY              int32
 	SkywalkDim            int32
 	SkywalkCarpet         map[[4]int32]bool
+
+	// IsBot marks a server-side helper bot (an addon's): it has no client behind its connection
+	IsBot bool
+	// LastAttacker: the entity that last hurt it (0: none yet), at world tick LastAttackedAt
+	LastAttacker   int32
+	LastAttackedAt int64
 }
 
 func (pl *Player) GoToBed(x int32, y byte, z int32) {

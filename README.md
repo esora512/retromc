@@ -55,5 +55,8 @@ Set `DISCORD_TOKEN` (bot token) and `DISCORD_CHANNEL_ID` (chat channel) to bridg
 
 Bot setup: enable the **Message Content** intent in the Developer Portal and invite the bot with *View Channel*, *Send Messages*, *Embed Links* and *Manage Webhooks* (used to post chat under each player's name and skin face).
 
+## Addons
+Features that aren't part of the server itself plug in through `addon/` (load, tick and save hooks, in-game commands, web pages) and are compiled in. The helper bots are one: [mc_bot_control](https://github.com/esora512/mc_bot_control). Build with them by checking it out next to this repository and running its `build.sh` (it builds retromc with `-tags bots`, see `bots.go`); a plain `go build` has no bots. With an addon that has web pages, `--web localhost:8080` (or `BOT_WEB_ADDR`) serves them.
+
 ## AI Policy
 AI use in this repo is okay. The main goal is to have fun and realize ideas. Avoid pushing massive amount of lines of code.

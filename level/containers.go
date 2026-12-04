@@ -332,6 +332,10 @@ func (w *World) SetSign(x, y, z, dim int32, lines [4]string) bool {
 	return true
 }
 
+func (w *World) MarkContainerChanged(x, z, dim int32) {
+	w.GetOrCreateChunk(WorldToChunkCoord(x), WorldToChunkCoord(z), dim).HasChanged = true
+}
+
 func (w *World) SignLines(x, y, z, dim int32) ([4]string, bool) {
 	lines, ok := w.Containers.Signs[containerKey(x, y, z, dim)]
 	return lines, ok
@@ -348,4 +352,11 @@ func (w *World) SignsInChunk(cx, cz, dim int32) map[BlockKey][4]string {
 		}
 	}
 	return signs
+}
+
+func (w *World) MarkChestChanged(c *inventory.Chest, dim int32) {
+	w.MarkContainerChanged(c.Position.X, c.Position.Z, dim)
+	if c.Size == DOUBLE_CHEST_SIZE {
+		w.MarkContainerChanged(c.SecondPosition.X, c.SecondPosition.Z, dim)
+	}
 }

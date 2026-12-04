@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/leNicDev/retromc/addon"
 	"github.com/leNicDev/retromc/level"
 	"github.com/leNicDev/retromc/player"
 )
@@ -510,6 +511,7 @@ func flushWorld(world *level.World) error {
 			done <- err
 			return
 		}
+		addon.Save(world)
 		done <- world.SaveAllPlayersSync()
 	})
 	return <-done
