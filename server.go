@@ -96,14 +96,13 @@ func main() {
 
 	entityTracker := entities.NewEntityTracker()
 	server := Server{World: world, Tracker: entityTracker}
-	startDiscord(world, *host, *port)
+	addon.Host, addon.Port = *host, *port
 	startBetacraftHeartbeat(world)
 	runOnRender(&server, b2)
 	server.Run()
 	world.Enqueue(func() { addon.Load(world) })
 	startAddonWeb(world, *webAddr)
 	startPersistence(world, b2)
-	startLivemap(world)
 
 	l, err := net.Listen(CON_TYPE, *host+":"+*port)
 	if err != nil {

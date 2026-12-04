@@ -50,13 +50,16 @@ When deployed on Render (detected via the `RENDER` env var that Render sets auto
 python3 tools/bridge.py --remote wss://retromc.onrender.com/ws
 ```
 
-### Discord
-Set `DISCORD_TOKEN` (bot token) and `DISCORD_CHANNEL_ID` (chat channel) to bridge in-game chat with a Discord channel; joins, leaves and deaths are posted too. Works the same on Render (dashboard env vars) and on a VM (`DISCORD_TOKEN=... DISCORD_CHANNEL_ID=... ./retromc --host 0.0.0.0`).
-
-Bot setup: enable the **Message Content** intent in the Developer Portal and invite the bot with *View Channel*, *Send Messages*, *Embed Links* and *Manage Webhooks* (used to post chat under each player's name and skin face).
-
 ## Addons
-Features that aren't part of the server itself plug in through `addon/` (load, tick and save hooks, in-game commands, web pages) and are compiled in. The helper bots are one: [mc_bot_control](https://github.com/esora512/mc_bot_control). Build with them by checking it out next to this repository and running its `build.sh` (it builds retromc with `-tags bots`, see `bots.go`); a plain `go build` has no bots. With an addon that has web pages, `--web localhost:8080` (or `BOT_WEB_ADDR`) serves them.
+Features that aren't part of the server itself live in their own repositories and plug in through `addon/` (load, tick, save and stop hooks, in-game commands, web pages). Each is compiled in with a build tag; a plain `go build` has none of them. `build.sh` builds with `discord livemap` unless `ADDONS` says otherwise (`ADDONS="bots discord livemap" bash build.sh`, or `ADDONS= ` for none).
+
+| Tag | Addon | What it does |
+| --- | --- | --- |
+| `discord` | [retromc-discord](https://github.com/esora512/retromc-discord) | Chat between the game and a Discord channel (`DISCORD_TOKEN`, `DISCORD_CHANNEL_ID`; setup in its README) |
+| `livemap` | [beta-map](https://github.com/esora512/beta-map) (`retromc/`) | `players.json` for the map's live player dots (`LIVEMAP_DIR`), saving changed chunks every `MAP_SAVE_MINUTES` |
+| `bots` | [mc_bot_control](https://github.com/esora512/mc_bot_control) | Helper bots, `/bot`, and their web page (`--web localhost:8080` or `BOT_WEB_ADDR`) |
+
+`go.mod` pins the version of each; `go get github.com/esora512/retromc-discord@main` (and so on) moves one on. To build with local changes to an addon, check it out next to this repository and add both to a `go.work` (`go work init . ../retromc-discord`).
 
 ## AI Policy
 AI use in this repo is okay. The main goal is to have fun and realize ideas. Avoid pushing massive amount of lines of code.

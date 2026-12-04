@@ -1,5 +1,11 @@
 github.com/bwmarrin/discordgo v0.29.0 h1:FmWeXFaKUwrcL3Cx65c20bTRW+vOb6k8AnaP+EgjDno=
 github.com/bwmarrin/discordgo v0.29.0/go.mod h1:NJZpH+1AfhIcyQsPeuBKsUtYrRnjkyu0kIVMCHkZtRY=
+github.com/esora512/beta-map/retromc v0.0.0-20261204095947-6c38d37902a9 h1:AUC47Z7w6Lhy3vZ4Ve7gIsqXzZdtidEIuPxAQlr7EGg=
+github.com/esora512/beta-map/retromc v0.0.0-20261204095947-6c38d37902a9/go.mod h1:apgleXnYs+H+JbjwgYEPzZUXuxPoSDxNXgQJeztJN34=
+github.com/esora512/mc_bot_control v0.0.0-20261204100137-1f0d853ab2a5 h1:TtQXGFAI3mALjH3GPtw//yFreWcWYwT6mCEjU/k7iFg=
+github.com/esora512/mc_bot_control v0.0.0-20261204100137-1f0d853ab2a5/go.mod h1:ZIflAgj1fIrh4VQWusDUKerjP1hqxIbmsr4t7knv3TM=
+github.com/esora512/retromc-discord v0.0.0-20261204095934-687c34a98361 h1:EH3H7xusMx68o9pvSrlw6+A4LqMyMARdBP3k289fjlQ=
+github.com/esora512/retromc-discord v0.0.0-20261204095934-687c34a98361/go.mod h1:4SFA1o8lPOH/Y/OGduQt0yjlLDqsk73rtDTJg7A8/60=
 github.com/gorilla/websocket v1.4.2/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
 github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=

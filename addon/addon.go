@@ -20,12 +20,16 @@ type Addon struct {
 	Load     func(w *level.World)                            // once the world is loaded (on the world's goroutine)
 	Tick     func(w *level.World, t *entities.EntityTracker) // every tick, after the world's own
 	Save     func(w *level.World)                            // on shutdown and before a backup: write its own data now
+	Stop     func(w *level.World)                            // the server is about to shut down (any goroutine; keep it short)
 	Web      func(mux *http.ServeMux, w *level.World)        // add its pages to the server's web mux (any goroutine)
 	Home     string                                          // its main page ("/bot/"): where "/" leads on the -web server
 	Commands []Command
 }
 
 var all []*Addon
+
+// Host and Port: where the server listens for players (set before Load)
+var Host, Port string
 
 func Register(a *Addon) { all = append(all, a) }
 
@@ -51,6 +55,14 @@ func Save(w *level.World) {
 	for _, a := range all {
 		if a.Save != nil {
 			a.Save(w)
+		}
+	}
+}
+
+func Stop(w *level.World) {
+	for _, a := range all {
+		if a.Stop != nil {
+			a.Stop(w)
 		}
 	}
 }
