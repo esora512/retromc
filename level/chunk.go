@@ -220,7 +220,7 @@ func (w *World) generateChunk(cx, cz int32, worldType WorldType, dim int32) *Chu
 		log.Println("Entering wrong branch, defaulting to default")
 		chunk.GenerateBareironBiomes(uint32(w.Seed), cx, cz)
 	}
-	chunk.HasChanged = false
+	chunk.HasChanged = true //NOTE: More chunks will be saved, which means more I/O will be used during reload
 	chunk.needsLight = true
 	return chunk
 }
