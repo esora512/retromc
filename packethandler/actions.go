@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/leNicDev/retromc/constants"
+	"github.com/leNicDev/retromc/entities"
 	"github.com/leNicDev/retromc/inventory"
 	"github.com/leNicDev/retromc/level"
 	"github.com/leNicDev/retromc/packet/packets"
@@ -74,6 +75,10 @@ func SendMessage(pl *player.Player, lines ...string) { sendDebugMessage(pl, line
 // ChatAllowed: pl may talk now (not muted, not spamming); MuteLeft: how long pl is still muted for
 func ChatAllowed(w *level.World, pl *player.Player) bool      { return allowChat(pl, w) }
 func MuteLeft(pl *player.Player, now time.Time) time.Duration { return muteRemaining(pl, now) }
+
+func RunCommand(w *level.World, pl *player.Player, t *entities.EntityTracker, line string) {
+	handleChatMessageInPacket(packets.ChatMessagePacket{Message: line}, pl, w, t)
+}
 
 // RemoteIP: the address a connection comes from, without the port
 func RemoteIP(conn net.Conn) string { return remoteIP(conn) }

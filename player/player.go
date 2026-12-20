@@ -213,7 +213,8 @@ type Player struct {
 	SkywalkCarpet         map[[4]int32]bool
 
 	// IsBot marks a server-side helper bot (an addon's): it has no client behind its connection
-	IsBot bool
+	IsBot      bool
+	CommandsAs string
 	// LastAttacker: the entity that last hurt it (0: none yet), at world tick LastAttackedAt
 	LastAttacker   int32
 	LastAttackedAt int64

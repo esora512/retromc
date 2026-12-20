@@ -124,7 +124,11 @@ func permitted(world *level.World, pl *player.Player, message string) bool {
 	if cmd := strings.TrimPrefix(strings.Fields(message)[0], "/"); slices.Contains(world.PublicCommands(), cmd) {
 		return true
 	}
-	perms := world.PermissionsOf(pl.Username)
+	name := pl.Username
+	if pl.CommandsAs != "" {
+		name = pl.CommandsAs
+	}
+	perms := world.PermissionsOf(name)
 	if c := addon.FindCommand(strings.Fields(message)[0]); c != nil && c.Mod {
 		return perms.CanBan
 	}
